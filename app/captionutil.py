@@ -116,6 +116,24 @@ EDIT_PRESETS = {
 }
 EDIT_TARGET_TAIL = " After the instruction, add one sentence describing the edited result image."
 
+# ---- AI 批量改写描述 ----
+REWRITE_PRESETS = {
+    "shorten": ("缩短（保留主体和关键细节）", "Shorten this caption to one or two sentences, keeping the main subject, key details and any trigger word at the start."),
+    "no_style": ("去掉画风描述（练画风用）", "Remove every description of art style, medium, rendering technique, line work, shading and overall color palette, "
+                                         "and any artist names. Keep the content (subjects, clothing, pose, setting, colors of individual things) unchanged."),
+    "tags2text": ("标签 → 自然语言", "Turn these comma-separated tags into fluent natural English sentences describing the image. Keep every piece of "
+                                   "information, keep any trigger word at the very start, and do not invent details."),
+    "text2tags": ("自然语言 → 标签", "Turn this caption into comma-separated Danbooru-style tags (lowercase, spaces instead of underscores). "
+                                   "Keep any trigger word as the first tag."),
+    "to_zh": ("翻译成中文", "Translate this caption into natural Simplified Chinese. Keep any trigger word, tags in angle brackets and the "
+                         "'sound:' prefix unchanged."),
+    "to_en": ("翻译成英文", "Translate this caption into natural English. Keep any trigger word unchanged."),
+    "to_h3": ("改成 MiniMax H3 格式", "Rewrite this caption in the MiniMax H3 caption style: plain natural sentences describing subjects, appearance, "
+                                    "actions in order, setting, lighting and camera, ending with one sentence that starts with 'sound:'. Keep any "
+                                    "<d>[Language] ...</d> dialogue blocks exactly as they are at the end."),
+    "fix": ("修正语法和重复", "Fix grammar, remove repeated phrases and contradictions, keep the meaning and length roughly the same."),
+}
+
 TORII_FORMATS = {
     "long": "Make a caption for given image with natural text. Use 2 to 5 paragraphs. Make your description long and vivid, mentioning all the details.\n",
     "short": "The caption for image should be quite short without long purple prose and slop. Cover main objects and details.\n",

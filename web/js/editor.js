@@ -37,6 +37,7 @@
       $('#ed-tag-sort').onchange = () => P.renderTags();
       $$('#ed-batch [data-op]').forEach(b => b.onclick = () => P.batch(b.dataset.op));
       $$('#ed-batch [data-top]').forEach(b => b.onclick = () => P.textBatch(b.dataset.top));
+      $('#ed-rewrite').onclick = () => P.rewrite();
       $$('#ed-view button').forEach(b => b.onclick = () => { S.view = b.dataset.v; $$('#ed-view button').forEach(x => x.classList.toggle('on', x === b)); P.renderDetail(); });
       $('#ed-prev').onclick = () => P.step(-1); $('#ed-next').onclick = () => P.step(1);
       // 显示中文：D 站标签查字典；自然语言长句用本地模型或 API 翻（只看，不改标签文件）
@@ -325,6 +326,33 @@
     },
     acClose() { const a = $('.ac'); if (a) a.remove(); },
 
+    // AI 批量改写：选预设 / 自定义指令，本地模型或 API
+    async rewrite() {
+      const sc = P.scope(), tg = App.state.tagger, tag = App.draft.tag || {};
+      const opts = Object.entries(tg.rewrite || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('') + '<option value="custom">自定义指令</option>';
+      const body = h(`<div class="form-grid">
+        <label>改写成</label><select data-k="preset">${opts}</select>
+        <label>自定义指令</label><textarea data-k="instruction" rows="3" placeholder="用英文写效果更稳，例如：Remove all mentions of the background."></textarea>
+        <label>用什么改</label><select data-k="engine"><option value="local">本地 Qwen3-VL-8B（不上传，需要训练环境）</option><option value="api">API（用「标签反推」页的 API 设置）</option></select>
+        <div class="fg-help" style="grid-column:1/-1">作用于：${esc(sc.label)}。改写前自动备份，不满意点「撤销批量」还原。</div></div>`);
+      const go = await new Promise(res => App.modal({ title: 'AI 改写描述', body, onclose: () => res(false),
+        buttons: [{ label: '取消', fn: () => res(false) }, { label: '开始改写', cls: 'btn-primary', fn: () => res(true) }] }));
+      if (!go) return;
+      const v = k => body.querySelector(`[data-k="${k}"]`).value;
+      let id;
+      try { id = await api('editor.rewrite', { dir: S.dir, files: sc.files, ext: ext(), preset: v('preset'), instruction: v('instruction'), engine: v('engine'), api: tag.api, vlm: { model: 'qwen3vl8b', quant: 'auto' } }); }
+      catch (e) { App.toast(e.message, 'bad'); return; }
+      App.toast('开始改写，进度在左下角的后台作业里', 'ok');
+      const timer = setInterval(async () => {
+        const j = await api('jobs.get', { id, log: 5 }).catch(() => null); if (!j) return;
+        if (j.status !== 'running') {
+          clearInterval(timer);
+          if (j.status === 'done') App.toast(`改写完成：${j.result.ok} 条` + (j.result.fail ? `，${j.result.fail} 条失败` : ''), 'ok');
+          else App.toast(j.error || '改写失败', 'bad');
+          P.open(S.dir, true);
+        }
+      }, 1500);
+    },
     // 自然语言的批量操作（按句子删、开头 / 结尾加文字）
     async textBatch(op) {
       const sc = P.scope(), ask = { sent_remove: ['删除句子', '包含这些字的句子都删掉（逗号分隔多个）', 'sound:'],

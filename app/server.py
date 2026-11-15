@@ -57,7 +57,7 @@ def _boot(_):
             "queue": tasks.queue_state(), "presets": settings.load_presets(),
             "tagger": {"vlm": cu.VLM_MODELS, "wd14": cu.WD14_MODELS, "prompts": cu.PROMPT_PRESETS,
                        "video_prompts": cu.VIDEO_PRESETS, "edit_prompts": cu.EDIT_PRESETS, "omni": cu.OMNI_MODELS,
-                       "whisper": cu.WHISPER_MODELS,
+                       "whisper": cu.WHISPER_MODELS, "rewrite": {k: v[0] for k, v in cu.REWRITE_PRESETS.items()},
                        "api_presets": tagging.API_PRESETS, "last_dir": tagging.last_dataset(),
                        "launcher_wd14": scanner.launcher_wd14_models(), "launcher_wd14_dir": scanner.launcher_wd14_root(),
                        "launcher_vlm": scanner.launcher_vlm_models()},
@@ -818,6 +818,88 @@ def _samples_update_prompts(a):
 @api("env.status")
 def _env_status(_):
     return envsetup.status()
+
+
+@api("editor.rewrite")
+def _editor_rewrite(a):
+    """AI 批量改写描述：本地 Qwen3-VL（只用文字能力）或 API。改写前先备份（标签编辑页「撤销批量」能还原）。"""
+    d = a.get("dir") or ""
+    ext = a.get("ext") or ".txt"
+    files = a.get("files") or cu.list_media(d, True, "both")
+    items = []
+    for f in files:
+        cap = cu.read_caption(f, ext)
+        if (cap or "").strip():
+            items.append([f, cap])
+    if not items:
+        raise ValueError("选中的文件都没有描述，没东西可改写")
+    key = a.get("preset") or "shorten"
+    ins = (a.get("instruction") or "").strip() if key == "custom" else cu.REWRITE_PRESETS[key][1]
+    if not ins:
+        raise ValueError("自定义改写要填指令")
+    engine = a.get("engine") or "local"
+    dataset._backup(d, [x[0] for x in items], ext, "AI 改写描述")
+    label = "自定义" if key == "custom" else cu.REWRITE_PRESETS[key][0]
+
+    def write(job, f, text, st):
+        text = (text or "").strip()
+        if text:
+            cu.write_caption(f, text, ext)
+            st["ok"] += 1
+            job.write(f"{os.path.basename(f)}：{text[:160]}")
+
+    def run(job):
+        st = {"ok": 0, "fail": 0}
+        if engine == "api":
+            api_cfg = a.get("api") or {}
+            for i, (f, old) in enumerate(items):
+                if job.stop_flag:
+                    break
+                try:
+                    out = tagging._api_call(api_cfg, [], ins + "\n\nOutput only the rewritten caption.\n\nCaption:\n" + old.strip(), 800)
+                    write(job, f, out, st)
+                except Exception as e:  # noqa: BLE001
+                    st["fail"] += 1
+                    job.write(f"[失败] {os.path.basename(f)}：{e}")
+                job.set_progress((i + 1) / len(items), f"{i + 1} / {len(items)}")
+            return dict(st, dataset_dir=d)
+        py = paths.env_python()
+        if not py:
+            raise RuntimeError("本地改写要先安装训练环境；不装可以选 API")
+        import scanner
+        cf = os.path.join(paths.DATA, f"rw_{job.id}.json")
+        json.dump({"files": items, "instruction": ins, "vlm": a.get("vlm") or {"model": "qwen3vl8b", "quant": "auto"},
+                   "models_dir": paths.TAGGER_MODELS, "launcher_vlm": scanner.launcher_vlm_models()},
+                  open(cf, "w", encoding="utf-8"), ensure_ascii=False)
+
+        def parse(line):
+            if not line.startswith("@@"):
+                return True
+            dd = json.loads(line[2:])
+            if "i" in dd:
+                job.set_progress(dd["i"] / dd["n"], f"{dd['i']} / {dd['n']}")
+                if dd.get("error"):
+                    st["fail"] += 1
+                    job.write(f"[失败] {os.path.basename(dd['file'])}：{dd['error']}")
+                else:
+                    write(job, dd["file"], dd.get("text"), st)
+            elif dd.get("text"):
+                job.write(dd["text"])
+            return False
+
+        try:
+            rc = job.run_cmd([py, os.path.join(paths.APP, "workers", "rewrite_worker.py"), cf], cwd=paths.APP,
+                             env=settings.child_env(net=True), parse=parse)
+        finally:
+            try:
+                os.remove(cf)
+            except OSError:
+                pass
+        if rc != 0 and not job.stop_flag:
+            raise RuntimeError("改写出错，看上面的日志（已改好的可以在标签编辑页「撤销批量」还原）")
+        return dict(st, dataset_dir=d)
+
+    return jobs.start("rewrite", f"AI 改写描述（{label}）· {len(items)} 条", run).id
 
 
 @api("edit.make_controls")
