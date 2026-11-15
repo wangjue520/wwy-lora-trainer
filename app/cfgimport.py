@@ -1544,6 +1544,7 @@ _FAMILIES = [   # (正则, 底模 id；!开头 = 这个训练器不支持的底�
     (r"anima", "anima"),
     (r"krea[-_ ]?2", "krea2"),
     (r"moss", "moss"),
+    (r"flux[-_.]?2|klein", "flux2"),
     (r"flux|chroma", "!FLUX"),
     (r"\bsd3|sd3_|stable[-_ ]?diffusion[-_ ]?3", "!SD3"),
     (r"qwen[-_]?image[-_]?2\.1|qwen_image_21|qwen_image_2\b", "qwen_image21"),
