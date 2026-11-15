@@ -11,6 +11,7 @@ from .moss_native import MossNative
 from .minimax_h3 import MiniMaxH3Video, MiniMaxH3Image
 from .qwen_image import QwenImage, QwenImageEdit
 from .qwen_image21 import QwenImage21
+from .minimax_h3_img import MiniMaxH3Img
 
 _REGISTRY = {}
 
@@ -20,7 +21,7 @@ def register(spec):
     return spec
 
 
-for _cls in (Anima, Anima29, Krea2, SDXL, Moss, MossNative, MiniMaxH3Video, MiniMaxH3Image, QwenImage, QwenImageEdit, QwenImage21):   # _BUILTIN
+for _cls in (Anima, Anima29, Krea2, SDXL, Moss, MossNative, MiniMaxH3Video, MiniMaxH3Image, MiniMaxH3Img, QwenImage, QwenImageEdit, QwenImage21):   # _BUILTIN
     register(_cls())
 
 

@@ -197,7 +197,7 @@ class QwenImage21(ModelSpec):
             a.append("--use_gradient_checkpointing")
             if p.get("gc_offload"):
                 a.append("--use_gradient_checkpointing_offload")
-        env = {"PYTHONPATH": DS_DIR}
+        env = {"PYTHONPATH": DS_DIR, "LORA_DS_BASE": "qwen_image_21"}
         if vm in ("fp8", "offload"):
             env["LORA_DS_FP8"] = "0,1"   # model_paths 里第 0 个（主模型）、第 1 个（文本编码器）用 fp8 存；见 workers/diffsynth_train.py
         if vm == "offload":
@@ -207,7 +207,7 @@ class QwenImage21(ModelSpec):
         a += split_args(p.get("extra_args") or "")
         name = p.get("output_name") or "lora"
         cmd = [os.path.join(paths.APP, "workers", "diffsynth_train.py"), script, name, os.path.join(task_dir, "logs"),
-               str(int(p.get("save_every_n_epochs") or 0)), "--"] + a
+               str(int(p.get("save_every_n_epochs") or 0)), out_dir, "--"] + a
         return [{"name": "训练（DiffSynth-Studio）", "kind": "train", "cmd": cmd, "cwd": DS_DIR,
                  "python": extra_engines.env_python("diffsynth"), "env": env,
                  "notes": [f"共 {n} 个样本（重复次数已展开），每批 1 张。"], "info": {"vram_mode": vm}}]

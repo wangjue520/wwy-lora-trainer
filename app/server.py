@@ -820,6 +820,69 @@ def _env_status(_):
     return envsetup.status()
 
 
+@api("video.tools")
+def _video_tools(a):
+    """视频训练集工具：check 体检 / fix 统一转 24 fps / split 切片。结果写进作业日志，fix / split 输出到新文件夹。"""
+    d = a.get("dir") or ""
+    if not os.path.isdir(d):
+        raise ValueError("训练集文件夹不存在")
+    files = cu.list_media(d, True, "video")
+    if not files:
+        raise ValueError("这个文件夹里没有视频")
+    mode = a.get("mode") or "check"
+    py = paths.env_python()
+    if not py:
+        raise ValueError("视频工具要先安装训练环境")
+    out = ""
+    if mode == "fix":
+        out = d.rstrip("\\/") + "_24fps"
+    elif mode == "split":
+        out = d.rstrip("\\/") + "_切片"
+    cfg = {"mode": mode, "files": files, "out_dir": out, "seconds": float(a.get("seconds") or 5.2), "scene": bool(a.get("scene", True)),
+           "ext": a.get("ext") or ".txt"}
+    title = {"check": "检查视频", "fix": "视频统一转 24 fps", "split": "视频切片"}[mode] + f" · {len(files)} 个"
+
+    def run(job):
+        cf = os.path.join(paths.DATA, f"vt_{job.id}.json")
+        json.dump(cfg, open(cf, "w", encoding="utf-8"), ensure_ascii=False)
+        res = {"items": [], "out_dir": out, "made": 0, "problems": 0}
+
+        def parse(line):
+            if not line.startswith("@@"):
+                return True
+            dd = json.loads(line[2:])
+            if "i" in dd:
+                job.set_progress(dd["i"] / dd["n"], f"{dd['i']} / {dd['n']}")
+                res["items"].append(dd)
+                name = os.path.basename(dd["file"])
+                if dd.get("error"):
+                    job.write(f"[失败] {name}：{dd['error']}")
+                elif "info" in dd:
+                    inf = dd["info"]
+                    res["problems"] += len(inf.get("problems") or [])
+                    job.write(f"{name}：{inf.get('duration', '?')} 秒 · {inf.get('fps', '?')} fps · {inf.get('width')}×{inf.get('height')} · "
+                              f"{'有声音' if inf.get('audio') else '无声音'}" + ("；⚠ " + "；".join(inf["problems"]) if inf.get("problems") else " · 没问题"))
+                else:
+                    res["made"] += len(dd.get("made") or [])
+                    job.write(f"{name}：" + (dd.get("note") or f"→ {len(dd.get('made') or [])} 个文件"))
+            return False
+
+        try:
+            rc = job.run_cmd([py, os.path.join(paths.APP, "workers", "video_tools.py"), cf], cwd=paths.APP, env=settings.child_env(), parse=parse)
+        finally:
+            try:
+                os.remove(cf)
+            except OSError:
+                pass
+        if rc != 0 and not job.stop_flag:
+            raise RuntimeError("视频工具出错，看上面的日志")
+        if out:
+            job.write(f"输出到：{out}（{res['made']} 个视频，标签一起复制了）")
+        return res
+
+    return jobs.start("video", title, run).id
+
+
 @api("engines.extra")
 def _engines_extra(_):
     import extra_engines

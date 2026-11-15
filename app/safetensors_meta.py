@@ -7,7 +7,7 @@ import os
 import re
 import struct
 
-VERSION = 6   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
+VERSION = 7   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
 QUANT_DTYPES = {"I8", "U8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "I4", "U4"}
 _PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
@@ -134,6 +134,9 @@ def classify(path):
         return info
 
     # MiniMax-H3（50 块单流 DiT，视频 + 音频）：FL2VA 和 Ref2VA 两个主模型结构完全一样，只能看文件名
+    if "video_patch_proj.weight" in keys and "audio_patch_proj.weight" not in keys:
+        info["kind"] = "minimax_h3_image_dit"   # MiniMax-H3-Image：去掉音频流的图像模型
+        return info
     if "video_patch_proj.weight" in keys and "audio_patch_proj.weight" in keys:
         info["kind"] = "minimax_h3_dit"
         name = os.path.basename(path).lower()
@@ -231,6 +234,7 @@ def classify(path):
 
 # ---------------- LoRA 文件：继续训练前看清它是给哪个底模的、dim / alpha 多少 ----------------
 _LORA_BASE_META = [   # (元数据里出现的字样, 底模 family；! 开头是本训练器不支持的底模)
+    ("minimax_h3_image", "minimax_h3_img"), ("qwen_image_21", "qwen_image21"), ("qwen-image-2.1", "qwen_image21"),
     ("minimax", "minimax_h3"), ("qwen_image_edit", "qwen_image_edit"), ("qwen-image-edit", "qwen_image_edit"),
     ("qwen_image", "qwen_image"), ("qwen-image", "qwen_image"),
     ("anima", "anima"), ("krea", "krea2"), ("moss", "moss"), ("stable-diffusion-xl", "sdxl"), ("sdxl", "sdxl"),
@@ -243,6 +247,7 @@ _LORA_BASE_KEYS = [   # 没有元数据时按层名判断（sd-scripts / musubi-
     (r"lora_unet_layers_\d+_proj_", "moss"),
     (r"blocks[._]\d+[._]attn[._]w[qkv]", "krea2"),
     (r"blocks[._]\d+[._](attn[._]qkv[._]proj|mlp[._]fc[12])", "minimax_h3"),
+    (r"transformer[._]blocks[._]\d+[._]img[._]mlp[._]gate[._]layer", "qwen_image21"),
     (r"transformer[._]blocks[._]\d+[._](img[._]mod|img[._]mlp|attn[._]add[._]q[._]proj|attn[._]to[._]add[._]out)", "qwen_image"),
 ]
 

@@ -476,8 +476,8 @@ class MiniMaxH3Video(_H3Base):
 
 class MiniMaxH3Image(_H3Base):
     id = "minimax_h3_image"
-    engine_label = "图像 LoRA"
-    engine_note = "单帧模式：用图片训练，练出的 LoRA 出图和出视频都能用"
+    engine_label = "单帧图像 LoRA"
+    engine_note = "用图片训练视频模型的单帧模式，练出的 LoRA 出图和出视频都能用。（MiniMax 单独发布的 H3 图像模型请选「MiniMax H3 Image」卡片）"
     subtitle = "视频 + 音频 · 图像 LoRA（单帧） · musubi-tuner"
     one_frame = True
     sample_defaults = {"prompt": "A young woman with long black hair stands on a rainy neon-lit street at night, looking up at the signs. "

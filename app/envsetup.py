@@ -33,7 +33,7 @@ EXTRA_PKGS = ["pillow", "huggingface-hub", "numpy", "dadaptation", "flash-linear
               "lycoris-lora==4.0.0"]   # MOSS 专用引擎（moss_trainer）的 LoRA / LoKr / LoHa
 # 视频反推：对白转写。faster-whisper 的依赖里有 CPU 版 onnxruntime，会和反推用的 onnxruntime-gpu 打架，所以不带依赖装，
 # 它真正要的 ctranslate2 单独装（tokenizers / av / huggingface-hub 训练环境里本来就有）
-MEDIA_PKGS = ["ctranslate2>=4.5"]
+MEDIA_PKGS = ["ctranslate2>=4.5", "imageio-ffmpeg"]   # imageio-ffmpeg：视频工具（转 24 fps、切片）用它带的 ffmpeg
 MEDIA_NODEPS = ["faster-whisper==1.2.1"]
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 

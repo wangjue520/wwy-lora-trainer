@@ -111,6 +111,39 @@
     },
     // 当前反推对象下选的方式：图片用 mode，视频用 vmode，编辑配对用 pmode
     curMode() { const d = T(); return d.target === 'video' ? d.vmode : (d.target === 'pair' ? d.pmode : d.mode); },
+    // 视频训练集工具：体检 / 统一转 24 fps / 切片（只在反推对象是视频时显示）
+    renderVideoTools() {
+      let el = $('#tag-vtools');
+      if (!el) {
+        el = h(`<div id="tag-vtools" class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><span class="muted">视频工具</span>
+          <button class="btn btn-sm" data-vt="check" title="时长、帧率、分辨率、音轨、时间戳、音画起点">检查视频</button>
+          <button class="btn btn-sm" data-vt="fix" title="转成 24 fps 恒定帧率并修音频时间戳，输出到「训练集_24fps」文件夹，标签一起复制">统一转 24 fps</button>
+          <button class="btn btn-sm" data-vt="split" title="按镜头切换 + 固定时长切成小段（帧数对齐 H3 的 17n+5），输出到「训练集_切片」文件夹">切片</button>
+          <span class="muted">每段</span><input type="number" id="tag-vt-sec" value="5.2" step="0.1" min="5.17" max="15" style="width:70px"><span class="muted">秒</span>
+          <label class="chk-row"><input type="checkbox" id="tag-vt-scene" checked><i></i><span>按镜头切换切</span></label></div>`);
+        $('#tag-dir-hint').after(el);
+        App.$$('[data-vt]', el).forEach(b => b.onclick = () => P.videoTool(b.dataset.vt));
+      }
+      el.hidden = T().target !== 'video';
+    },
+    async videoTool(mode) {
+      const d = T(); if (!d.dir) { App.toast('先选择训练集文件夹', 'bad'); return; }
+      let id;
+      try { id = await api('video.tools', { dir: d.dir, mode, seconds: parseFloat($('#tag-vt-sec').value) || 5.2, scene: $('#tag-vt-scene').checked, ext: d.ext }); }
+      catch (e) { App.toast(e.message, 'bad'); return; }
+      $('#tag-log').innerHTML = '';
+      const timer = setInterval(async () => {
+        const j = await api('jobs.get', { id, log: 300 }).catch(() => null); if (!j) return;
+        $('#tag-prog i').style.width = (j.progress || 0) * 100 + '%'; $('#tag-prog-text').textContent = j.title + ' · ' + (j.progress_text || '');
+        const box = $('#tag-log'); box.innerHTML = (j.log || []).filter(l => !/^\d\d:\d\d:\d\d \$ /.test(l)).map(l => `<div class="${/失败|⚠/.test(l) ? 'l-err' : ''}">${esc(l)}</div>`).join(''); box.scrollTop = box.scrollHeight;
+        if (j.status !== 'running') {
+          clearInterval(timer);
+          if (j.status === 'done' && j.result && j.result.out_dir) App.toast(`完成：${j.result.made} 个视频在 ${j.result.out_dir}`, 'ok', '用这个文件夹', () => { $('#tag-dir').value = j.result.out_dir; $('#tag-dir').onchange({ target: { value: j.result.out_dir } }); }, 12000);
+          else if (j.status === 'done') App.toast(j.result.problems ? `检查完：${j.result.problems} 个问题，详见下面日志` : '检查完：没有问题', j.result.problems ? 'warn' : 'ok');
+          else App.toast(j.error || '失败', 'bad');
+        }
+      }, 1000);
+    },
     renderTargets() {
       let el = $('#tag-targets');
       if (!el) { el = h('<div id="tag-targets" class="row" style="gap:8px;margin-bottom:10px"><span class="muted">反推对象</span><div class="seg"></div></div>'); $('#tag-modes').before(el); }
@@ -119,7 +152,7 @@
       App.$$('button', seg).forEach(b => b.onclick = () => { d.target = b.dataset.v; d.target_chosen = true; App.saveDraft(); P.dirHint(); P.renderModes(); P.renderOpts(); });
     },
     renderModes() {
-      P.renderTargets();
+      P.renderTargets(); P.renderVideoTools();
       const d0 = T();
       if (d0.target !== 'image') {
         const el = $('#tag-modes'); el.innerHTML = '';
@@ -127,7 +160,7 @@
           : '编辑模型训练集：目标图（修改后）旁边写编辑指令；原图放「原图文件夹」或训练集里的 _原图 子文件夹，同名配对。';
         (d0.target === 'video' ? MODES_VIDEO : MODES_PAIR).forEach(m => {
           const key = d0.target === 'video' ? 'vmode' : 'pmode';
-          const c = h(`<div class="mode-card ${d0[key] === m.id ? 'on' : ''}"><b>${m.name}</b><span>${m.desc}</span></div>`);
+          const c = h(`<div class="mode-card ${d0[key] === m.id ? 'on' : ''}"><b>${esc(m.name)}</b><span>${esc(m.desc)}</span></div>`);
           c.onclick = () => { d0[key] = m.id; App.saveDraft(); P.renderModes(); P.renderOpts(); };
           el.append(c);
         });
