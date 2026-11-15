@@ -74,7 +74,7 @@ class LTX23(ModelSpec):
 
     def vram_presets(self):
         return [
-            {"id": "24g", "label": "24 GB", "min_gb": 23, "note": "fp8 量化 + 分层卸载 70% + 384 分辨率 + 49 帧",
+            {"id": "24g", "label": "24 GB", "min_gb": 23, "note": "fp8 量化 + 分层卸载 70% + 384 分辨率 + 49 帧；⚠ 加载时要先把 46 GB 主模型读进内存再量化，64 GB 内存的电脑会因为提交内存不够失败，建议 96 GB 以上内存或把页面文件调大",
              "values": {"low_vram": True, "layer_offload": True, "offload_percent": 0.7, "resolution": 384, "num_frames": 49}},
             {"id": "48g", "label": "48 GB+", "min_gb": 46, "note": "fp8 量化，512 分辨率 121 帧",
              "values": {"low_vram": False, "layer_offload": False, "resolution": 512, "num_frames": 121}},
@@ -143,8 +143,23 @@ class LTX23(ModelSpec):
         json.dump(cfg, open(cf, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         models_dir = os.path.join(paths.ROOT, "models", "aitk")
         os.makedirs(models_dir, exist_ok=True)
+        notes = [f"共 {total} 步，每 {save_every} 步存一次；训练中不出测试视频。"]
+        try:
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong), ("phys", ctypes.c_ulonglong), ("aphys", ctypes.c_ulonglong),
+                            ("page", ctypes.c_ulonglong), ("apage", ctypes.c_ulonglong), ("v", ctypes.c_ulonglong), ("av", ctypes.c_ulonglong),
+                            ("x", ctypes.c_ulonglong)]
+            ms = _MS()
+            ms.l = ctypes.sizeof(_MS)
+            if os.name == "nt" and ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)) and ms.apage / 2 ** 30 < 100:
+                notes.append(f"⚠ 现在可用的提交内存只有 {ms.apage / 2 ** 30:.0f} GB：LTX-2.3 加载 + 量化要 90 GB 以上，很可能失败"
+                             "（报「CUDA out of memory」但显存其实是空的）。请关掉占内存的程序，或者把系统页面文件调大。")
+        except Exception:  # noqa: BLE001
+            pass
         return [{"name": "训练（AI Toolkit）", "kind": "train", "cwd": AITK_DIR, "python": extra_engines.env_python("ai-toolkit"),
                  "cmd": [os.path.join(paths.APP, "workers", "aitk_train.py"), os.path.join(AITK_DIR, "run.py"), cf, name,
                          os.path.join(task_dir, "aitk_out"), task["output_dir"], os.path.join(task_dir, "logs")],
                  "env": {"MODELS_PATH": models_dir, "PYTHONUTF8": "1"},
-                 "notes": [f"共 {total} 步，每 {save_every} 步存一次；训练中不出测试视频。"]}]
+                 "notes": notes}]

@@ -27,7 +27,7 @@ EXTRA = {
                    "pip": [["-r", "{relaxed}"]], "check": "from jobs import ExtensionJob; print('ok')", "size_gb": 6.0, "torch_audio": True,
                    # 上游钉死的几个版本没有 Python 3.13 的安装包（scipy 1.12 要现场编译会失败）或和 torch 2.11 对不上：放宽成「不低于」
                    "requirements": ["requirements_base.txt", "requirements.txt"],
-                   "relax": {"scipy": "scipy>=1.12", "torchcodec": "torchcodec", "torchao": "torchao>=0.10", "matplotlib": "matplotlib>=3.10"}},
+                   "relax": {"scipy": "scipy>=1.12", "torchcodec": "torchcodec", "matplotlib": "matplotlib>=3.10"}},
 }
 
 
