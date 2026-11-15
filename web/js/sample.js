@@ -136,6 +136,10 @@
         msgs.push('出图前要先加载文本编码器 Qwen3-VL-32B，开了分层交换时第一次出图要多等一两分钟。');
       } else if (spec.id === 'qwen_image_edit') {
         msgs.push('编辑模型的测试图要给原图：每条提示词下面选一张原图，提示词写编辑指令，没填原图的那条不出图。CFG 4 左右、30 步。');
+      } else if (spec.engine === 'AI Toolkit') {
+        msgs.push(`${spec.label} 用 AI Toolkit 训练，训练中不出测试图；按步数保存的 LoRA 拿到 ComfyUI / WebUI 里出图对比。`);
+      } else if (spec.id === 'zimage' || spec.id === 'flux2') {
+        msgs.push(`${spec.label} 测试图：base 版要 CFG（4 左右）和 25–30 步。`);
       } else if (spec.id === 'qwen_image21') {
         msgs.push('Qwen-Image-2.1 用 DiffSynth-Studio 训练，训练中不出测试图；每轮保存的 LoRA 拿到 ComfyUI / WebUI 里出图对比。');
       } else if (spec.id === 'qwen_image') {
