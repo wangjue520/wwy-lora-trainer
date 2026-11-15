@@ -73,11 +73,12 @@ class Flux2(ModelSpec):
     def params(self):
         f = common_fields({"output_name": "mylora_flux2_klein_v1", "learning_rate": 1e-4, "network_dim": 32, "network_alpha": 32,
                            "batch_size": 1, "epochs": 10, "repeats": 5, "timestep_sampling": "flux2_shift", "lr_scheduler": "constant",
-                           "lr_warmup_steps": 0, "num_workers": 2, "export_comfy": True},
+                           "lr_warmup_steps": 0, "num_workers": 2, "export_comfy": False},
                           optimizers=OPTIMIZERS, schedulers=SCHEDULERS[:-1] + [["rex", "rex · REX 衰减"], SCHEDULERS[-1]],
                           timesteps=[["flux2_shift", "flux2_shift（按分辨率自动 shift，推荐）"], ["shift", "shift"], ["sigmoid", "sigmoid"],
                                      ["uniform", "uniform"]])
         override(f, "blocks_to_swap", max=29, help="Klein 4B 最多 13，9B 最多 16，dev 最多 29（开 fp8 时）。")
+        override(f, "export_comfy", help="一般不用：训练器存的原格式（lora_unet_…）ComfyUI / WebUI 能直接读。musubi 转出来的格式有部分双流注意力层名不对（实测 20/80 层），不建议用。")
         override(f, "attn_mode", options=[["sdpa", "torch SDPA（默认）"], ["flash_attn", "flash-attn"], ["xformers", "xformers"]], default="sdpa")
         f = drop(f, "cache_latents_to_disk")
         f = insert_after(f, "network_alpha", [
