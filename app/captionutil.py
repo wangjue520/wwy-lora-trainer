@@ -4,6 +4,7 @@ import os
 import re
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg")
 
 # 本地自然语言反推模型
 VLM_MODELS = {
@@ -11,6 +12,19 @@ VLM_MODELS = {
     "joycaption": {"label": "JoyCaption Beta One（通用，描述细致）", "repo": "fancyfeast/llama-joycaption-beta-one-hf-llava", "size_gb": 17},
     "qwen3vl8b": {"label": "Qwen3-VL-8B abliterated（无审查，写实友好）", "repo": "huihui-ai/Huihui-Qwen3-VL-8B-Instruct-abliterated", "size_gb": 17.5},
     "qwen3vl4b": {"label": "Qwen3-VL-4B abliterated（显存小）", "repo": "huihui-ai/Huihui-Qwen3-VL-4B-Instruct-abliterated", "size_gb": 9},
+}
+
+# 能同时看视频、听声音的全模态模型（视频反推「连声音一起描述」用）
+OMNI_MODELS = {
+    "qwen25omni7b": {"label": "Qwen2.5-Omni-7B（看画面 + 听声音，24 GB 显卡稳定）", "repo": "Qwen/Qwen2.5-Omni-7B", "size_gb": 22.4,
+                     "cls": "Qwen2_5OmniForConditionalGeneration", "proc": "Qwen2_5OmniProcessor"},
+    "qwen3omni30b": {"label": "Qwen3-Omni-30B-A3B（效果最好，4bit 约 18 GB 显存，第一次下载约 70 GB）", "repo": "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+                     "size_gb": 70.5, "cls": "Qwen3OmniMoeThinkerForConditionalGeneration", "proc": "Qwen3OmniMoeProcessor"},
+}
+# 对白转写（faster-whisper）
+WHISPER_MODELS = {
+    "large-v3-turbo": {"label": "Whisper large-v3-turbo（快，推荐）", "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo"},
+    "large-v3": {"label": "Whisper large-v3（最准，慢一些）", "repo": "Systran/faster-whisper-large-v3"},
 }
 
 WD14_MODELS = {
@@ -61,6 +75,45 @@ PROMPT_PRESETS = {
                  "background and composition, but do NOT describe the character's permanent features (face, hair "
                  "color, eye color, body type). Plain natural English sentences, no line breaks.",
 }
+
+# ---- 视频描述（Qwen3-VL 看抽出来的帧 / Omni 连声音一起听） ----
+_VIDEO_TAIL = ("Use plain natural sentences without markdown, bullet points or line breaks. Do not start with phrases like "
+               "'This video shows'. Only describe what can actually be seen or heard.")
+VIDEO_PRESETS = {
+    # MiniMax-H3 的描述：画面 + 动作 + 镜头，最后一句 sound: 写声音；对白另由 whisper 转写成 <d>[Language] …</d>
+    "h3": "Write a caption of this video clip for training a text-to-video-with-audio model. Describe the subjects and their appearance, "
+          "what they do over time in order, facial expressions, the setting, lighting, colors and visual style, and the camera "
+          "(shot size, angle and movement). " + _VIDEO_TAIL + " End with one sentence that starts with 'sound:' describing what is heard "
+          "(music style and mood, ambient sounds, sound effects, voices; write 'sound: silence' if there is no sound).",
+    "detailed": "Write a detailed caption of this video clip for training a text-to-video model. Describe the subjects and their "
+                "appearance, the actions and motion in order, the setting, lighting, colors, style and the camera movement. " + _VIDEO_TAIL,
+    "short": "Describe this video clip in one or two sentences for a text-to-video model: main subject, action and camera movement. "
+             "Plain English, no line breaks.",
+    "style": "Describe this video clip focusing only on content and motion (subjects, actions, setting, camera movement). Do NOT describe "
+             "the art style, medium or rendering. " + _VIDEO_TAIL,
+    "zh": "用中文为这段视频写一段训练文生视频模型用的描述：主体和外貌、按时间顺序的动作、表情、场景、光线、色彩和画风、镜头（景别、角度、运动）。"
+          "只写看得到、听得到的内容，不要分点、不要换行。最后一句以「sound:」开头描述声音（音乐风格、环境声、音效、人声；没有声音就写 sound: silence）。",
+}
+# Omni 能直接听到声音：多要求把声音写细
+OMNI_SOUND = (" You can hear the audio track: describe the music (genre, instruments, tempo, mood), ambient sounds, sound effects and "
+              "any voices (gender, tone, emotion, language) precisely in the 'sound:' sentence. Do not transcribe the exact words.")
+
+# ---- 编辑指令（原图 → 目标图，给 Qwen-Image-Edit 这类编辑模型） ----
+EDIT_PRESETS = {
+    "short": "The first image is the original and the last image is the edited result. Write the editing instruction that turns the "
+             "original into the result, as one short imperative sentence (for example: 'Change her hair to blue and add a red scarf.'). "
+             "Only describe what changed. Output only the instruction.",
+    "detailed": "The first image is the original and the last image is the edited result. Write a precise editing instruction that turns "
+                "the original into the result: list every visible change (objects added or removed, colors, clothing, pose, expression, "
+                "background, lighting, style) and say what must stay unchanged. Imperative sentences, no markdown, no line breaks. "
+                "Output only the instruction.",
+    "zh": "第一张是原图，最后一张是编辑后的结果。写一句把原图改成结果的编辑指令（祈使句，例如「把头发改成蓝色，加一条红围巾」），"
+          "只写变化的部分，只输出指令本身。",
+    "multi": "The first images are the inputs (Picture 1, Picture 2, ...) and the last image is the result composed from them. Write the "
+             "editing instruction that produces the result from the inputs, referring to the inputs as Picture 1, Picture 2 and so on "
+             "(for example: 'Put the woman from Picture 1 into the room from Picture 2, sitting on the sofa.'). Output only the instruction.",
+}
+EDIT_TARGET_TAIL = " After the instruction, add one sentence describing the edited result image."
 
 TORII_FORMATS = {
     "long": "Make a caption for given image with natural text. Use 2 to 5 paragraphs. Make your description long and vivid, mentioning all the details.\n",
@@ -146,6 +199,56 @@ def list_images(d, recursive=True):
         if not recursive:
             break
     return res
+
+
+def list_media(d, recursive=True, kind="image"):
+    """kind：image 图片 / video 视频 / both 两种都要（标签编辑页）。"""
+    if kind == "image":
+        return list_images(d, recursive)
+    exts = VIDEO_EXTS if kind == "video" else IMAGE_EXTS + VIDEO_EXTS
+    res = []
+    if not d or not os.path.isdir(d):
+        return res
+    for root, dirs, files in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if not x.startswith(("_", ".")))
+        for fn in sorted(files):
+            if fn.lower().endswith(exts):
+                res.append(os.path.join(root, fn))
+        if not recursive:
+            break
+    return res
+
+
+def control_images_for(target, control_dir):
+    """编辑配对：目标图对应的原图（同名，或 名字_0 / 名字_1 … 多张）。"""
+    if not control_dir or not os.path.isdir(control_dir):
+        return []
+    stem = os.path.splitext(os.path.basename(target))[0]
+    names = sorted(os.listdir(control_dir))
+    exact = [f for f in names if os.path.splitext(f)[0] == stem and f.lower().endswith(IMAGE_EXTS)]
+    if exact:
+        return [os.path.join(control_dir, exact[0])]
+    num = []
+    for f in names:
+        s, e = os.path.splitext(f)
+        m = re.match(r"^(.*)_(\d{1,4})$", s)
+        if m and m.group(1) == stem and e.lower() in IMAGE_EXTS:
+            num.append((int(m.group(2)), os.path.join(control_dir, f)))
+    return [x[1] for x in sorted(num)]
+
+
+def h3_dialogue(segments):
+    """whisper 转写结果 → H3 官方对白写法 <d>[Language] …</d>。segments: [(语言名, 文字)]"""
+    out = []
+    for lang, text in segments:
+        text = (text or "").strip()
+        if text:
+            out.append(f"<d>[{lang}] {text}</d>")
+    return " ".join(out)
+
+
+LANG_NAMES = {"en": "English", "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "fr": "French", "de": "German", "es": "Spanish",
+              "ru": "Russian", "it": "Italian", "pt": "Portuguese", "yue": "Cantonese", "th": "Thai", "vi": "Vietnamese"}
 
 
 def caption_path(img, ext=".txt"):

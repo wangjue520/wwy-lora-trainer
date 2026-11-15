@@ -71,6 +71,7 @@
         P.show();
       };
       $('#st-install').textContent = env.env ? '重新安装 / 检查' : '安装训练环境';
+      P.renderExtra();
       if (App.diagnose) App.diagnose.loadSettings();
       $('#st-torchv').value = s.torch_variant || 'cu128';
       $('#st-repo').value = s.update_repo || '';
@@ -86,6 +87,18 @@
       $('#st-outdir').value = s.output_dir || '';
       $('#st-check').checked = s.auto_check_before_train !== false; $('#st-shutdown').checked = !!s.shutdown_after_queue; $('#st-syncds').checked = s.sync_dataset_dir !== false;
       P.renderJobs(App.jobs || []);
+    },
+    async renderExtra() {
+      const el = $('#st-extra'); if (!el) return;
+      let st; try { st = await api('engines.extra'); } catch (e) { el.innerHTML = `<tr><td colspan="2">${esc(e.message)}</td></tr>`; return; }
+      el.innerHTML = Object.entries(st).map(([k, e]) => `<tr><td>${esc(e.label)}</td><td>${e.installed
+        ? `<span class="badge ok">已安装</span> ${esc((e.commit || '').slice(0, 7))} <button class="btn btn-sm" data-xe="${k}" data-up="1">更新</button> <button class="btn btn-sm" data-xe="${k}">修复</button>`
+        : `<span class="badge">未安装</span> <button class="btn btn-sm btn-primary" data-xe="${k}">安装（约 ${e.size_gb} GB）</button>`}
+        <div class="hint" style="margin:2px 0 0">${esc(e.desc)}</div></td></tr>`).join('');
+      App.$$('[data-xe]', el).forEach(b => b.onclick = async () => {
+        let id; try { id = await api('engines.extra_install', { name: b.dataset.xe, update: !!b.dataset.up }); } catch (e) { App.toast(e.message, 'bad'); return; }
+        P.showJob(id);
+      });
     },
     // 显卡多选：勾两张及以上就是多卡训练（每张卡一个进程，各跑「单批数量」张图）
     renderGpus(all) {

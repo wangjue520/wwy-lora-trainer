@@ -4,9 +4,10 @@
 只读文件开头的 JSON 头，几 GB 的模型也是毫秒级。"""
 import json
 import os
+import re
 import struct
 
-VERSION = 4   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
+VERSION = 6   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
 QUANT_DTYPES = {"I8", "U8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "I4", "U4"}
 _PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
@@ -61,6 +62,29 @@ def dit_blocks(keys):
     return n + 1
 
 
+def _qwen_image_version(path, keys):
+    """Qwen-Image 主模型是哪一版：original / edit / edit-2509 / edit-2511 / layered（结构一样，靠标记、文件名、diffusers 配置判断）。"""
+    name = os.path.basename(path).lower()
+    d = os.path.dirname(path)
+    probe = name
+    for cfg in (os.path.join(d, "config.json"), os.path.join(os.path.dirname(d), "model_index.json")):
+        try:
+            with open(cfg, "r", encoding="utf-8") as f:
+                probe += " " + f.read().lower()
+        except OSError:
+            pass
+        probe += " " + os.path.basename(os.path.dirname(d)).lower() + " " + os.path.basename(d).lower()
+    if "__index_timestep_zero__" in keys or "2511" in probe or '"zero_cond_t": true' in probe:
+        return "edit-2511"
+    if "2509" in probe or "editplus" in probe.replace("_", "").replace("-", ""):
+        return "edit-2509"
+    if "layered" in probe or "use_layer3d_rope\": true" in probe:
+        return "layered"
+    if "edit" in probe:
+        return "edit"
+    return "original"
+
+
 def classify(path):
     """返回 {kind, quant, note, error}。kind 见下方各分支；认不出时为 'unknown'。"""
     h, err = read_header(path)
@@ -81,6 +105,8 @@ def classify(path):
         qtype = "fp8" if any(str(x).startswith("F8") for x in dts) else ("int8" if "I8" in dts else "low-bit")
         if "U8" in dts and "I8" not in dts and not any(str(x).startswith("F8") for x in dts):
             qtype = "fp4"
+    if quant and "nvfp4" in os.path.basename(path).lower():
+        qtype = "nvfp4"
     info = {"kind": "unknown", "quant": quant, "qtype": qtype, "error": None}
 
     # LoRA / LyCORIS：不是底模
@@ -107,6 +133,37 @@ def classify(path):
         info["kind"] = "moss_dit" if "video_embedder.weight" in keys else "moss_dit_shard"
         return info
 
+    # MiniMax-H3（50 块单流 DiT，视频 + 音频）：FL2VA 和 Ref2VA 两个主模型结构完全一样，只能看文件名
+    if "video_patch_proj.weight" in keys and "audio_patch_proj.weight" in keys:
+        info["kind"] = "minimax_h3_dit"
+        name = os.path.basename(path).lower()
+        info["h3_task"] = "ref2va" if "ref2va" in name else "fl2va"
+        info["pruned"] = "adaln_t_table" in keys or "pruned" in name
+        return info
+    # MiniMax-H3 视频 VAE（ViT 解码器）/ 音频 VAE
+    if "decoder.register_tokens" in keys and "encoder.conv_in.weight" in keys or "minimax_h3_video_vae" in meta:
+        info["kind"] = "h3_video_vae"
+        return info
+    if ("dec_in_proj.weight" in keys and "mean_proj.weight" in keys) or "minimax_h3_audio_vae" in meta:
+        info["kind"] = "h3_audio_vae"
+        return info
+
+    # Qwen-Image-2.1（32 块单流 DiT，MLP 带 gate_layer）：官方 diffusers 分 2 片，训练时填第 1 片
+    if any(re.match(r"transformer_blocks\.\d+\.img_mlp\.gate_layer\.", k) for k in list(keys)[:600]):
+        shard = re.search(r"-0000([2-9])-of-\d{5}\.safetensors$", os.path.basename(path))
+        info["kind"] = "qwen_image21_dit_shard" if shard else "qwen_image21_dit"
+        return info
+
+    # Qwen-Image / Qwen-Image-Edit（60 块 MMDiT）：官方 diffusers 分片只有第 1 片带 img_in，训练时填第 1 片，其余分片自动加载
+    if "txt_in.weight" in keys and "img_in.weight" in keys and any(k.startswith("transformer_blocks.") for k in keys):
+        info["kind"] = "qwen_image_dit"
+        info["zero_cond_t"] = "__index_timestep_zero__" in keys   # ComfyUI 版 Edit-2511 带这个标记
+        info["qwen_version"] = _qwen_image_version(path, keys)
+        return info
+    if any(re.match(r"transformer_blocks\.\d+\.img_mod\.", k) for k in list(keys)[:400]):
+        info["kind"] = "qwen_image_dit_shard"
+        return info
+
     # Qwen3.5（MOSS-Image 的文本编码器 Qwen3.5-9B）：带 Gated DeltaNet（linear_attn）层
     if any(".linear_attn.in_proj_qkv." in k for k in list(keys)[:600]) or any(".linear_attn.in_proj_qkv." in k for k in keys):
         emb = shape("language_model.embed_tokens.weight") or shape("model.language_model.embed_tokens.weight") \
@@ -124,11 +181,16 @@ def classify(path):
         hidden = emb[1]
         has_visual = any(k.startswith(("model.visual.", "visual.")) for k in keys)
         if has_visual:
-            info["kind"] = {2560: "qwen3vl_4b", 4096: "qwen3vl_8b", 2048: "qwen3vl_2b"}.get(hidden, "qwen_vl")
+            info["kind"] = {2560: "qwen3vl_4b", 4096: "qwen3vl_8b", 2048: "qwen3vl_2b", 5120: "qwen3vl_32b"}.get(hidden, "qwen_vl")
             if hidden == 3584:
                 info["kind"] = "qwen25vl_7b"
         else:
             info["kind"] = {1024: "qwen3_06b", 2560: "qwen3_4b", 4096: "qwen3_8b"}.get(hidden, "llm")
+        return info
+
+    # 文本编码器的官方分片（第 2 片以后没有 embed_tokens）：训练时填第 1 片
+    if any(re.match(r"(model\.)?(language_model\.)?(model\.)?layers\.\d+\.self_attn\.q_proj\.", k) for k in list(keys)[:300]):
+        info["kind"] = "llm_shard"
         return info
 
     # Wan2.1 / Qwen-Image VAE（3D 卷积因果 VAE，两者结构相同，靠文件名区分）
@@ -136,6 +198,9 @@ def classify(path):
     if dc and len(dc) == 5 and shape("conv2.weight") and shape("conv2.weight")[0] == 16:
         name = os.path.basename(path).lower()
         info["kind"] = "qwen_image_vae" if "qwen" in name else "wan_vae"
+        c1 = shape("encoder.conv1.weight")
+        if (c1 and len(c1) == 5 and c1[1] == 4) or "layered" in name:   # Qwen-Image-Layered 的 VAE 输入 RGBA 4 通道
+            info["kind"] = "qwen_image_layered_vae"
         return info
     # SDXL（含 Illustrious / NoobAI / Pony / Animagine 等微调）：两个文本编码器 + 带 label_emb 的 UNet
     if "conditioner.embedders.1.model.ln_final.weight" in keys or "label_emb.0.0.weight" in keys:
@@ -156,6 +221,8 @@ def classify(path):
             info["kind"] = "flux_vae"
         elif vc[1] == 32:
             info["kind"] = "flux2_vae"   # FLUX.2 VAE（MOSS-Image 用；官方 diffusers 版和 BFL / ComfyUI 版都是 32 通道）
+        elif vc[1] == 64:
+            info["kind"] = "qwen_image21_vae"   # Qwen-Image-2.1 的 RGBA VAE（64 通道潜空间，16 倍下采样）
         return info
     if meta.get("modelspec.architecture"):
         info["note"] = meta.get("modelspec.architecture")
@@ -164,6 +231,8 @@ def classify(path):
 
 # ---------------- LoRA 文件：继续训练前看清它是给哪个底模的、dim / alpha 多少 ----------------
 _LORA_BASE_META = [   # (元数据里出现的字样, 底模 family；! 开头是本训练器不支持的底模)
+    ("minimax", "minimax_h3"), ("qwen_image_edit", "qwen_image_edit"), ("qwen-image-edit", "qwen_image_edit"),
+    ("qwen_image", "qwen_image"), ("qwen-image", "qwen_image"),
     ("anima", "anima"), ("krea", "krea2"), ("moss", "moss"), ("stable-diffusion-xl", "sdxl"), ("sdxl", "sdxl"),
     ("stable-diffusion-v1", "!SD 1.5"), ("sd_v1", "!SD 1.5"), ("flux", "!FLUX"),
 ]
@@ -173,6 +242,8 @@ _LORA_BASE_KEYS = [   # 没有元数据时按层名判断（sd-scripts / musubi-
     (r"lora_unet_blocks_\d+_(self|cross)_attn_", "anima"),
     (r"lora_unet_layers_\d+_proj_", "moss"),
     (r"blocks[._]\d+[._]attn[._]w[qkv]", "krea2"),
+    (r"blocks[._]\d+[._](attn[._]qkv[._]proj|mlp[._]fc[12])", "minimax_h3"),
+    (r"transformer[._]blocks[._]\d+[._](img[._]mod|img[._]mlp|attn[._]add[._]q[._]proj|attn[._]to[._]add[._]out)", "qwen_image"),
 ]
 
 

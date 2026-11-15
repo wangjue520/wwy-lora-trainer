@@ -56,6 +56,8 @@ def _boot(_):
             "draft": draft, "gpu": gpu.info(), "env": envsetup.status(), "scan": scanner.scan_state(),
             "queue": tasks.queue_state(), "presets": settings.load_presets(),
             "tagger": {"vlm": cu.VLM_MODELS, "wd14": cu.WD14_MODELS, "prompts": cu.PROMPT_PRESETS,
+                       "video_prompts": cu.VIDEO_PRESETS, "edit_prompts": cu.EDIT_PRESETS, "omni": cu.OMNI_MODELS,
+                       "whisper": cu.WHISPER_MODELS,
                        "api_presets": tagging.API_PRESETS, "last_dir": tagging.last_dataset(),
                        "launcher_wd14": scanner.launcher_wd14_models(), "launcher_wd14_dir": scanner.launcher_wd14_root(),
                        "launcher_vlm": scanner.launcher_vlm_models()},
@@ -200,13 +202,24 @@ def _models_check(a):
 @api("dataset.stats")
 def _dataset_stats(a):
     p = dict(a.get("params") or {}, _num_gpus=len(settings.gpu_list()))
-    subs = dataset_subsets(p.get("dataset_dir"), p.get("repeats") or 1, p.get("use_folder_repeats", True))
-    return {"subsets": subs, "estimate": estimate_steps(p, subs), "num_gpus": p["_num_gpus"]}
+    spec = models.get(a.get("model_type") or "")
+    media = spec.media if spec else "image"
+    subs = dataset_subsets(p.get("dataset_dir"), p.get("repeats") or 1, p.get("use_folder_repeats", True), media=media)
+    res = {"subsets": subs, "estimate": estimate_steps(p, subs), "num_gpus": p["_num_gpus"], "media": media}
+    if spec and spec.control and p.get("dataset_dir"):
+        from models.base import control_dir_for, control_pairs
+        cd = control_dir_for(p)
+        r = control_pairs(p.get("dataset_dir"), cd)
+        res["control"] = {"dir": cd, "pairs": len(r["pairs"]), "missing": len(r["missing"]), "orphans": len(r["orphans"])}
+    return res
 
 
 @api("dataset.check")
 def _dataset_check(a):
-    issues, stats = diagnose.check_dataset(a.get("dir"), a.get("ext") or ".txt")
+    spec = models.get(a.get("model_type") or "")
+    issues, stats = diagnose.check_dataset(a.get("dir"), a.get("ext") or ".txt", spec.media if spec else "image")
+    if spec and spec.control and a.get("params"):
+        issues += diagnose.check_control(dict(a["params"], dataset_dir=a.get("dir")))
     return {"issues": issues, "stats": stats}
 
 
@@ -241,8 +254,10 @@ def _fs_list(a):
     parent = os.path.dirname(p.rstrip("\\/")) if os.path.dirname(p.rstrip("\\/")) != p.rstrip("\\/") else ""
     if os.name == "nt" and len(p.rstrip("\\/")) <= 2:
         parent = ""
-    imgs = sum(1 for f in os.listdir(p) if f.lower().endswith(cu.IMAGE_EXTS)) if os.path.isdir(p) else 0
-    return {"path": p, "parent": parent, "dirs": dirs, "files": files, "images": imgs}
+    names = os.listdir(p) if os.path.isdir(p) else []
+    imgs = sum(1 for f in names if f.lower().endswith(cu.IMAGE_EXTS))
+    vids = sum(1 for f in names if f.lower().endswith(cu.VIDEO_EXTS))
+    return {"path": p, "parent": parent, "dirs": dirs, "files": files, "images": imgs, "videos": vids}
 
 
 @api("fs.open")
@@ -722,8 +737,8 @@ def _trigger_clear(a):
 # ---- 标签编辑 ----
 @api("editor.load")
 def _editor_load(a):
-    d = dataset.load(a["dir"], a.get("ext") or ".txt")
-    thumbs.prepare([it["path"] for it in d["items"]])   # 后台先把缩略图都生成好
+    d = dataset.load(a["dir"], a.get("ext") or ".txt", a.get("control_dir") or "")
+    thumbs.prepare([it["path"] for it in d["items"]] + [c for it in d["items"] for c in it.get("controls") or []])   # 后台先把缩略图都生成好
     return d
 
 
@@ -805,6 +820,24 @@ def _env_status(_):
     return envsetup.status()
 
 
+@api("engines.extra")
+def _engines_extra(_):
+    import extra_engines
+    return extra_engines.status()
+
+
+@api("engines.extra_install")
+def _engines_extra_install(a):
+    import extra_engines
+    name = a.get("name")
+    if name not in extra_engines.EXTRA:
+        raise ValueError("未知的引擎")
+    if jobs.find_running("env"):
+        raise ValueError("已经有安装任务在进行")
+    lab = extra_engines.EXTRA[name]["label"]
+    return jobs.start("env", ("更新 " if a.get("update") else "安装 ") + lab, extra_engines.install, name, update=bool(a.get("update"))).id
+
+
 @api("env.install")
 def _env_install(a):
     if jobs.find_running("env"):
@@ -857,7 +890,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(urllib.parse.parse_qs(u.query).get("path", [""])[0])
         if u.path == "/thumb":
             src = urllib.parse.parse_qs(u.query).get("path", [""])[0]
-            if src.lower().endswith(cu.IMAGE_EXTS) and os.path.isfile(src):
+            if src.lower().endswith(cu.IMAGE_EXTS + cu.VIDEO_EXTS) and os.path.isfile(src):
                 t = thumbs.get(src)
                 if t:
                     with open(t, "rb") as f:
@@ -882,8 +915,41 @@ class Handler(BaseHTTPRequestHandler):
         with open(p, "rb") as f:
             self._send(200, f.read(), ctype, {"Cache-Control": cache, "Last-Modified": mtime})
 
+    def _video(self, p):
+        """视频文件：支持 Range（浏览器播放器拖动进度条要用）。"""
+        size = os.path.getsize(p)
+        ctype = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+                 ".mkv": "video/x-matroska"}.get(os.path.splitext(p)[1].lower(), "application/octet-stream")
+        rng = self.headers.get("Range") or ""
+        m = re.match(r"bytes=(\d*)-(\d*)", rng)
+        start, end = 0, size - 1
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else min(size - 1, start + 8 * 1024 * 1024 - 1)
+            else:
+                start = max(0, size - int(m.group(2)))
+        end = min(end, size - 1)
+        with open(p, "rb") as f:
+            f.seek(start)
+            body = f.read(end - start + 1)
+        self.send_response(206 if m else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        if m:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+            pass
+
     def _file(self, p):
-        # 只给图片：界面里显示训练集和测试图用
+        # 只给图片和视频：界面里显示训练集和测试图 / 测试视频用
+        if p.lower().endswith(cu.VIDEO_EXTS) and os.path.isfile(p):
+            return self._video(p)
         if not p.lower().endswith(cu.IMAGE_EXTS) or not os.path.isfile(p):
             return self._send(404, b"not found", "text/plain")
         ctype = mimetypes.guess_type(p)[0] or "image/png"

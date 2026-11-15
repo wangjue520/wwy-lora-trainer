@@ -41,20 +41,72 @@ def start(cfg, files=None, base=0):
         raise ValueError("训练集文件夹不存在")
     if jobs.find_running("tag"):
         raise ValueError("已经有一个反推任务在运行")
+    target = cfg.get("target") or "image"
     if files is None:
-        files = cu.list_images(d, cfg.get("recursive", True))
+        files = cu.list_media(d, cfg.get("recursive", True), "video" if target == "video" else "image")
     if not files:
-        raise ValueError("这个文件夹里没有图片")
+        raise ValueError("这个文件夹里没有视频" if target == "video" else "这个文件夹里没有图片")
+    cfg = prepare_media(cfg, files)
     _last_dir["path"] = d
     mode = cfg.get("mode")
     title = {"wd14": "WD14 标签反推", "vlm": "本地自然语言反推", "hybrid": "WD14 + 自然语言反推",
-             "api": "API 自然语言反推"}.get(mode, "反推")
-    title += f" · {base + len(files)} 张" + ("（继续）" if base else "")
-    fn = _run_api if mode == "api" else _run_local
+             "api": "API 自然语言反推", "omni": "全模态反推（画面 + 声音）", "fixed": "统一编辑指令"}.get(mode, "反推")
+    title = {"video": "视频" + title.replace("反推", "") + "反推", "pair": "编辑配对 · " + title}.get(target, title)
+    title += f" · {base + len(files)} {'个' if target == 'video' else ('对' if target == 'pair' else '张')}" + ("（继续）" if base else "")
+    fn = _run_api if cfg["mode"] == "api" else _run_local
     handled = set()   # 已经处理过的图（写好 / 跳过 / 失败都算）
     job = jobs.start("tag", title, fn, cfg, files, handled, base, on_done=lambda j: _save_resume(j, cfg, files, handled, base))
     job.dataset_dir = d
     return job
+
+
+def prepare_media(cfg, files):
+    """视频 / 编辑配对：定好提示词，编辑配对把每张目标图的原图找出来。"""
+    target = cfg.get("target") or "image"
+    if target == "image":
+        return cfg
+    cfg = dict(cfg)
+    m = dict(cfg.get("media") or {})
+    if target == "video":
+        if cfg.get("mode") not in ("vlm", "omni", "api"):
+            cfg["mode"] = "vlm"
+        pr = (m.get("prompt") or "").strip() if m.get("preset") == "custom" else cu.VIDEO_PRESETS.get(m.get("preset") or "h3", cu.VIDEO_PRESETS["h3"])
+        if cfg["mode"] == "omni" and m.get("preset") != "custom":
+            pr += cu.OMNI_SOUND
+        if m.get("dialogue") and m.get("preset") != "custom":
+            pr += " Do not transcribe spoken words; they are added separately."
+        cfg["prompt"] = pr
+    else:
+        if cfg.get("mode") not in ("vlm", "api", "fixed"):
+            cfg["mode"] = "vlm"
+        cd = (m.get("control_dir") or "").strip()
+        if not cd:
+            for n in ("_原图", "_control", "_controls"):
+                if os.path.isdir(os.path.join(cfg["dataset_dir"], n)):
+                    cd = os.path.join(cfg["dataset_dir"], n)
+                    break
+        if cfg["mode"] != "fixed":
+            if not cd or not os.path.isdir(cd):
+                raise ValueError("编辑配对反推要有原图文件夹：填「原图文件夹」，或在训练集里建「_原图」子文件夹放和目标图同名的原图。")
+            pairs = {f: cu.control_images_for(f, cd) for f in files}
+            if not any(pairs.values()):
+                raise ValueError(f"原图文件夹 {cd} 里没有和目标图同名的图片，一对都配不上。")
+            cfg["pairs"] = pairs
+            multi = any(len(v) > 1 for v in pairs.values())
+            key = m.get("preset") or "short"
+            pr = (m.get("prompt") or "").strip() if key == "custom" else cu.EDIT_PRESETS.get("multi" if multi and key == "short" else key,
+                                                                                               cu.EDIT_PRESETS["short"])
+            if m.get("describe_target") and key != "custom":
+                pr += cu.EDIT_TARGET_TAIL
+            cfg["prompt"] = pr
+        elif not (m.get("fixed_text") or "").strip():
+            raise ValueError("「统一指令」没有填指令内容")
+    if cfg["mode"] in ("vlm", "omni"):
+        v = dict(cfg.get("vlm") or {})
+        if v.get("model") in (None, "", "toriigate", "joycaption"):
+            v["model"] = "qwen3vl8b"   # 看视频 / 一次看几张图要 Qwen3-VL
+        cfg["vlm"] = v
+    return cfg
 
 
 def _save_resume(job, cfg, files, handled, base):
@@ -107,7 +159,7 @@ def _prefetch(job, conf):
             local = os.path.join(conf["launcher_dir"], ln) if conf.get("launcher_dir") and ln \
                 else os.path.join(conf["models_dir"], repo.replace("/", "__"))
             need.append((repo, local, ["model.onnx", "selected_tags.csv"]))
-    if mode in ("vlm", "hybrid"):
+    if mode in ("vlm", "hybrid") and conf.get("mode") != "fixed":
         v = conf.get("vlm") or {}
         repo = v.get("repo") or cu.VLM_MODELS.get(v.get("model") or "toriigate", {}).get("repo")
         own = os.path.join(conf["models_dir"], repo.replace("/", "__")) if repo else ""
@@ -115,6 +167,14 @@ def _prefetch(job, conf):
             job.write(f"使用 WWY 启动器已下载的模型：{conf['launcher_vlm'][repo.replace('/', '__')]}")
         elif repo:
             need.append((repo, own, None))
+    md = conf.get("media") or {}
+    if mode == "omni":
+        o = cu.OMNI_MODELS.get(md.get("omni_model") or "qwen25omni7b") or {}
+        if o.get("repo"):
+            need.append((o["repo"], os.path.join(conf["models_dir"], o["repo"].replace("/", "__")), None))
+    if conf.get("target") == "video" and md.get("dialogue"):
+        w = cu.WHISPER_MODELS.get(md.get("whisper_model") or "large-v3-turbo") or cu.WHISPER_MODELS["large-v3-turbo"]
+        need.append((w["repo"], os.path.join(conf["models_dir"], w["repo"].replace("/", "__")), None))
     for repo, local, pats in need:
         if downloader.is_verified(local):   # 旧版只比大小的标记不算，补校验一次 sha256（坏了会自动重下）
             continue
@@ -186,14 +246,16 @@ def _run_local(job, cfg, files, handled, base):
 
 # ---------------- API ----------------
 def _api_call(api, img_path, prompt, max_tokens):
-    with open(img_path, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode()
-    ext = os.path.splitext(img_path)[1].lower().lstrip(".")
-    mime = {"jpg": "jpeg"}.get(ext, ext)
+    """img_path 可以是一张图，也可以是几张图的列表（编辑配对：原图…, 结果图；视频：按顺序抽出来的帧）。"""
+    content = [{"type": "text", "text": prompt}]
+    for pth in (img_path if isinstance(img_path, (list, tuple)) else [img_path]):
+        with open(pth, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode()
+        ext = os.path.splitext(pth)[1].lower().lstrip(".")
+        mime = {"jpg": "jpeg"}.get(ext, ext)
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64}"}})
     body = {"model": api["model"], "max_tokens": int(max_tokens or 600), "temperature": 0.4,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{b64}"}}]}]}
+            "messages": [{"role": "user", "content": content}]}
     url = api["base_url"].rstrip("/") + "/chat/completions"
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {api.get('api_key', '')}"})
@@ -298,8 +360,12 @@ def _run_api(job, cfg, files, handled, base):
     api = cfg.get("api") or {}
     if not api.get("base_url") or not api.get("model"):
         raise RuntimeError("请填写 API 地址和模型名")
-    prompt = (cfg.get("vlm") or {}).get("prompt") or cu.PROMPT_PRESETS["detailed"]
+    target = cfg.get("target") or "image"
+    prompt = cfg.get("prompt") if target != "image" else ((cfg.get("vlm") or {}).get("prompt") or cu.PROMPT_PRESETS["detailed"])
     out = cfg.get("out") or {}
+    frame_dirs = {}
+    if target == "video":   # 视频先在训练环境里抽 8 帧存成 jpg，按多张图发给 API
+        frame_dirs = _extract_frames(job, files, 8)
     ext = out.get("ext") or ".txt"
     conc = max(1, min(16, int(api.get("concurrency") or 4)))
     n = len(files)
@@ -317,7 +383,17 @@ def _run_api(job, cfg, files, handled, base):
             text = None
             for attempt in range(3):
                 try:
-                    text = _api_call(api, f, prompt, (cfg.get("vlm") or {}).get("max_tokens"))
+                    src = f
+                    if target == "pair":
+                        src = list((cfg.get("pairs") or {}).get(f) or []) + [f]
+                        if len(src) < 2:
+                            raise RuntimeError("找不到原图")
+                    elif target == "video":
+                        src = frame_dirs.get(f) or []
+                        if not src:
+                            raise RuntimeError("视频抽帧失败")
+                        src_prompt = f"These {len(src)} images are frames sampled in order from one video clip. " + prompt
+                    text = _api_call(api, src, src_prompt if target == "video" else prompt, (cfg.get("vlm") or {}).get("max_tokens"))
                     break
                 except Refused as e:   # 不重试（换个说法拒绝而已，还多花钱），最后统一交给本地模型
                     with lock:
@@ -355,8 +431,16 @@ def _run_api(job, cfg, files, handled, base):
                              + (f" · 拒答 {len(refused)}" if refused else "") + f" · 剩余约 {int(eta // 60)} 分 {int(eta % 60)} 秒")
 
     refused = []
-    with ThreadPoolExecutor(conc) as ex:
-        list(ex.map(one, files))
+    try:
+        with ThreadPoolExecutor(conc) as ex:
+            list(ex.map(one, files))
+    finally:
+        for fs in frame_dirs.values():
+            for x in fs:
+                try:
+                    os.remove(x)
+                except OSError:
+                    pass
     if job.error:
         raise RuntimeError(job.error)
     local = 0
@@ -369,7 +453,7 @@ def _run_api(job, cfg, files, handled, base):
         else:
             key = api.get("fallback_model") or "qwen3vl8b"
             job.write(f"── {len(refused)} 张被 API 拒答，改用本地 {cu.VLM_MODELS.get(key, {}).get('label', key).split('（')[0]} 反推这些图 ──")
-            vcfg = dict(cfg.get("vlm") or {}, model=key, quant=api.get("fallback_quant") or "auto", prompt=prompt)
+            vcfg = dict(cfg.get("vlm") or {}, model=key, quant=api.get("fallback_quant") or "auto", prompt=prompt if target == "image" else (cfg.get("vlm") or {}).get("prompt"))
             try:
                 local = _run_local(job, dict(cfg, mode="vlm", vlm=vcfg), refused, handled, base + n - len(refused))["count"]
             except Exception as e:
@@ -379,6 +463,26 @@ def _run_api(job, cfg, files, handled, base):
             state["fail"] += len(refused) - local
     return {"count": state["ok"] + local, "failed": state["fail"], "refused": len(refused), "local": local,
             "dataset_dir": cfg["dataset_dir"], "trigger": (cfg.get("out") or {}).get("trigger") or ""}
+
+
+def _extract_frames(job, files, n):
+    """在训练环境里给每个视频均匀抽 n 帧（jpg），返回 {视频: [帧文件…]}。"""
+    import subprocess
+    import tempfile
+    py = paths.env_python()
+    if not py:
+        raise RuntimeError("视频反推要先安装训练环境（用来解码视频）")
+    out = tempfile.mkdtemp(prefix="lora_frames_")
+    lst = os.path.join(out, "list.json")
+    with open(lst, "w", encoding="utf-8") as f:
+        json.dump({"files": files, "n": n, "out": out}, f, ensure_ascii=False)
+    job.write(f"抽帧：{len(files)} 个视频，每个 {n} 帧…")
+    r = subprocess.run([py, os.path.join(paths.APP, "workers", "frames_worker.py"), lst], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", env=settings.child_env(), **__import__("plat").popen_kwargs())
+    try:
+        return json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        raise RuntimeError("视频抽帧失败：" + (r.stderr or r.stdout or "")[-400:])
 
 
 def test_api(api):

@@ -14,6 +14,13 @@ import os
 import re
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg")
+AUDIO_EXTS = (".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus")
+
+
+def media_exts(media="image"):
+    """训练集里算作训练样本的文件：image 只算图片，video 只算视频，both 两种都算。"""
+    return {"image": IMAGE_EXTS, "video": VIDEO_EXTS, "both": IMAGE_EXTS + VIDEO_EXTS}.get(media or "image", IMAGE_EXTS)
 
 
 def F(key, label, type="text", default=None, section="adv", group="", **kw):
@@ -73,6 +80,9 @@ class ModelSpec:
     engine_label = ""       # 切换引擎时显示的名字
     engine_note = ""
     linux_only = False      # 训练引擎只能在 Linux 上跑：Windows 下界面不列出
+    switch_label = "训练引擎"  # 同 family 多个规格时切换栏的标题（H3 用来切「视频 / 图像」，叫「训练类型」）
+    media = "image"         # 训练集里的样本：image 图片 / video 视频 / both 两种都行
+    control = ""            # 需要「原图」配对文件夹：""（不需要）/ "edit"（编辑模型：原图 → 目标图）
     # 主模型下拉框的分组：[variant 值, 组名, 选中这一组的模型时显示的提示]
     variant_groups = [
         ["official", "官方底模（推荐，练出来的 LoRA 在各个微调版上都通用）", ""],
@@ -182,7 +192,8 @@ class ModelSpec:
                 "caption_style": self.caption_style, "slots": [s.to_dict() for s in self.slots],
                 "params": params, "presets": self.vram_presets(), "sample_defaults": self.sample_defaults,
                 "adv_order": ADV_ORDER, "resume": self.resume, "variant_groups": self.variant_groups,
-                "family": self.family or self.id, "engine_label": self.engine_label or self.engine, "engine_note": self.engine_note}
+                "family": self.family or self.id, "engine_label": self.engine_label or self.engine, "engine_note": self.engine_note,
+                "switch_label": self.switch_label, "media": self.media, "control": self.control}
 
 
 ADV_ORDER = ["训练细节", "标签处理", "数据增强", "分桶", "精度与保存", "时间步 / 噪声", "显存 / 速度", "LoRA 结构", "分层学习率",
@@ -200,16 +211,17 @@ ADV_GROUPS = {
 
 
 # ---------------- 训练集 ----------------
-def dataset_subsets(dataset_dir, repeats, use_folder_repeats=True):
-    """把训练集拆成子集：根目录里的图片一组；每个含图片的子文件夹一组。
+def dataset_subsets(dataset_dir, repeats, use_folder_repeats=True, media="image"):
+    """把训练集拆成子集：根目录里的图片一组；每个含图片的子文件夹一组（media=video 时数视频）。
 
     子文件夹名是 kohya 习惯的「10_xxx」时，可以沿用前面的数字当重复次数；
     否则（或关闭沿用）一律用界面上设置的重复次数——不用再靠改文件夹名。"""
     subsets = []
+    exts = media_exts(media)
 
     def count(d):
         try:
-            return sum(1 for f in os.listdir(d) if f.lower().endswith(IMAGE_EXTS))
+            return sum(1 for f in os.listdir(d) if f.lower().endswith(exts))
         except OSError:
             return 0
 
@@ -288,3 +300,51 @@ def split_args(s):
             a = a[1:-1]
         out.append(a)
     return out
+
+
+CONTROL_DIR_NAMES = ("_原图", "_control", "_controls")   # 下划线开头：不会被当成训练子集
+
+
+def control_dir_for(params):
+    """编辑模型的原图文件夹：填了就用填的；没填时在训练集里找「_原图」「_control」这类子文件夹。"""
+    d = (params.get("control_dir") or "").strip()
+    if d:
+        return d
+    ds = params.get("dataset_dir") or ""
+    for n in CONTROL_DIR_NAMES:
+        c = os.path.join(ds, n)
+        if os.path.isdir(c):
+            return c
+    return ""
+
+
+def control_pairs(target_dir, control_dir):
+    """按文件名配对：target/a.png ↔ control/a.*、control/a_0.*、control/a_1.*（多张原图）。
+    返回 {"pairs": [(目标图, [原图…])], "missing": [没有原图的目标图], "orphans": [没有目标图的原图]}"""
+    res = {"pairs": [], "missing": [], "orphans": []}
+    try:
+        tg = sorted(f for f in os.listdir(target_dir) if f.lower().endswith(IMAGE_EXTS))
+        ct = sorted(f for f in os.listdir(control_dir) if f.lower().endswith(IMAGE_EXTS)) if control_dir and os.path.isdir(control_dir) else []
+    except OSError:
+        return res
+    by_stem = {}
+    for f in ct:
+        stem = os.path.splitext(f)[0]
+        m = re.match(r"^(.*)_(\d{1,4})$", stem)
+        by_stem.setdefault(stem, []).append((-1, f))
+        if m:
+            by_stem.setdefault(m.group(1), []).append((int(m.group(2)), f))
+    used = set()
+    for f in tg:
+        stem = os.path.splitext(f)[0]
+        cands = by_stem.get(stem) or []
+        exact = [x for x in cands if x[0] == -1]
+        numbered = sorted(x for x in cands if x[0] >= 0)
+        pick = exact[:1] if exact else numbered
+        if not pick:
+            res["missing"].append(os.path.join(target_dir, f))
+            continue
+        used.update(x[1] for x in pick)
+        res["pairs"].append((os.path.join(target_dir, f), [os.path.join(control_dir, x[1]) for x in pick]))
+    res["orphans"] = [os.path.join(control_dir, f) for f in ct if f not in used]
+    return res

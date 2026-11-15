@@ -13,6 +13,8 @@
   const join = a => a.join(', ');
   const isSentence = t => t.split(/\s+/).length >= 7 || t.endsWith('.');
   const hasSentence = cap => split(cap).some(isSentence);
+  const sentences = s => (s || '').split(/(?<=[.!?。！？])\s+|(?<=[。！？])|(?<=<\/d>)\s*/).map(x => x.trim()).filter(Boolean);
+  const fileUrl = p => '/file?path=' + encodeURIComponent(p);
   const ZH = {}, TR = {};   // 标签 → 字典中文；整条标签原文 → 译文
   const ext = () => App.params().caption_extension || '.txt';
 
@@ -34,6 +36,7 @@
       $('#ed-size').onchange = e => { $('#ed-thumbs').style.gridTemplateColumns = `repeat(auto-fill, minmax(${e.target.value}px, 1fr))`; };
       $('#ed-tag-sort').onchange = () => P.renderTags();
       $$('#ed-batch [data-op]').forEach(b => b.onclick = () => P.batch(b.dataset.op));
+      $$('#ed-batch [data-top]').forEach(b => b.onclick = () => P.textBatch(b.dataset.top));
       $$('#ed-view button').forEach(b => b.onclick = () => { S.view = b.dataset.v; $$('#ed-view button').forEach(x => x.classList.toggle('on', x === b)); P.renderDetail(); });
       $('#ed-prev').onclick = () => P.step(-1); $('#ed-next').onclick = () => P.step(1);
       // 显示中文：D 站标签查字典；自然语言长句用本地模型或 API 翻（只看，不改标签文件）
@@ -174,8 +177,9 @@
       const frag = document.createDocumentFragment();
       vis.forEach(i => {
         const it = S.items[i];
+        const badge = it.kind === 'video' ? '<span class="tkind">▶ 视频</span>' : ((it.controls || []).length ? `<span class="tkind">原图 ${it.controls.length}</span>` : '');
         const t = h(`<div class="thumb" data-i="${i}"><img loading="lazy" decoding="async" src="/thumb?path=${encodeURIComponent(it.path)}">
-          <span class="tno">无标签</span><span class="tck">✓</span><div class="tcap"></div></div>`);
+          <span class="tno">无标签</span>${badge}<span class="tck">✓</span><div class="tcap"></div></div>`);
         // 训练器还是旧版本（没有 /thumb 接口）或缩略图生成失败时，退回原图
         t.querySelector('img').onerror = function () { if (!this.dataset.fb) { this.dataset.fb = 1; this.src = '/file?path=' + encodeURIComponent(it.path); } };
         t.onclick = e => P.clickThumb(i, e);
@@ -223,16 +227,30 @@
       const it = S.items[S.cur];
       const img = $('#ed-img');
       if (!it) { img.hidden = true; $('#ed-cur-name').textContent = '未选择图片'; $('#ed-chips').innerHTML = ''; P.renderZh(); return; }
-      img.hidden = false;
-      const src = '/file?path=' + encodeURIComponent(it.path);
-      if (img.dataset.src !== src) { img.dataset.src = src; img.src = src; }   // 只改标签时不重新加载大图
+      const src = fileUrl(it.path);
+      let vid = $('#ed-video'), pair = $('#ed-pair');
+      if (!vid) { vid = h('<video id="ed-video" class="ed-img" controls preload="metadata" hidden></video>'); img.after(vid); }
+      if (!pair) { pair = h('<div id="ed-pair" class="ed-pair" hidden></div>'); vid.after(pair); }
+      const isVid = it.kind === 'video', ctl = it.controls || [];
+      img.hidden = isVid; vid.hidden = !isVid; pair.hidden = !ctl.length;
+      if (isVid) { if (vid.dataset.src !== src) { vid.dataset.src = src; vid.src = src; } }
+      else { vid.pause && vid.pause(); if (img.dataset.src !== src) { img.dataset.src = src; img.src = src; } }   // 只改标签时不重新加载大图
+      if (ctl.length) {
+        const sig = ctl.join('|');
+        if (pair.dataset.sig !== sig) {
+          pair.dataset.sig = sig;
+          pair.innerHTML = '<span class="muted">原图 →</span>' + ctl.map((c, k) => `<img src="/thumb?path=${encodeURIComponent(c)}" title="${esc(c)}" data-k="${k}">`).join('') + '<span class="muted">→ 上面是目标图</span>';
+          App.$$('img', pair).forEach(x => x.onclick = () => App.lightbox(ctl.map(c => ({ file: c, cap: '原图' })).concat([{ file: it.path, cap: it.caption }]), +x.dataset.k));
+        }
+      }
       img.onclick = () => App.lightbox(P.visible().map(i => ({ file: S.items[i].path, cap: S.items[i].caption })), Math.max(0, P.visible().indexOf(S.cur)));
       $('#ed-cur-name').textContent = it.rel;
       $('#ed-saved').textContent = '';
-      const chipsMode = S.view === 'chips';
-      $('#ed-chips').hidden = !chipsMode; $('#ed-add-wrap').hidden = !chipsMode; $('#ed-text-wrap').hidden = chipsMode;
+      const chipsMode = S.view === 'chips' || S.view === 'sent';
+      $('#ed-chips').hidden = !chipsMode; $('#ed-add-wrap').hidden = S.view !== 'chips'; $('#ed-text-wrap').hidden = chipsMode;
       P.renderZh();
       if (!chipsMode) { $('#ed-text').value = it.caption || ''; return; }
+      if (S.view === 'sent') return P.renderSentences(it);
       const zhOn = App.draft.editor_tr.on;
       const el = $('#ed-chips'); el.innerHTML = '';
       const tags = split(it.caption);
@@ -248,6 +266,27 @@
         el.append(c);
       });
       if (!tags.length) el.innerHTML = '<span class="muted">这张图还没有标签</span>';
+    },
+    // 按句子编辑（自然语言描述 / 视频描述 / 编辑指令）：每句一块，× 删除，双击改，拖动排序
+    renderSentences(it) {
+      const el = $('#ed-chips'); el.innerHTML = '';
+      const ss = sentences(it.caption);
+      ss.forEach((s, k) => {
+        const c = h(`<span class="chip sentence ${/^sound:/i.test(s) ? 'snd' : ''} ${/^<d>/.test(s) ? 'dlg' : ''}" draggable="true" title="拖动排序；双击修改"><span>${esc(s)}</span><button title="删除这句">×</button></span>`);
+        c.querySelector('button').onclick = () => { ss.splice(k, 1); P.setCur(ss.join(' ')); };
+        c.ondblclick = async () => { const v = await App.prompt('修改这一句', '新内容', s); if (v === null) return; ss[k] = v.trim(); P.setCur(ss.filter(Boolean).join(' ')); };
+        c.ondragstart = e => { e.dataTransfer.setData('text/plain', String(k)); c.style.opacity = .4; };
+        c.ondragend = () => { c.style.opacity = 1; };
+        c.ondragover = e => { e.preventDefault(); c.classList.add('drag-over'); };
+        c.ondragleave = () => c.classList.remove('drag-over');
+        c.ondrop = e => { e.preventDefault(); const from = +e.dataTransfer.getData('text/plain'); const [m] = ss.splice(from, 1); ss.splice(from < k ? k - 1 : k, 0, m); P.setCur(ss.join(' ')); };
+        el.append(c);
+      });
+      const add = h('<button class="btn btn-sm" style="margin-top:6px">＋ 加一句</button>');
+      add.onclick = async () => { const v = await App.prompt('加一句', '内容（加在最后）', ''); if (!v) return; ss.push(v.trim()); P.setCur(ss.join(' ')); };
+      el.append(add);
+      const n = (it.caption || '').length;
+      el.append(h(`<div class="hint" style="margin:6px 0 0">${ss.length} 句 · ${n} 字</div>`));
     },
     setCur(caption) {
       const it = S.items[S.cur]; if (!it) return;
@@ -286,13 +325,23 @@
     },
     acClose() { const a = $('.ac'); if (a) a.remove(); },
 
+    // 自然语言的批量操作（按句子删、开头 / 结尾加文字）
+    async textBatch(op) {
+      const sc = P.scope(), ask = { sent_remove: ['删除句子', '包含这些字的句子都删掉（逗号分隔多个）', 'sound:'],
+        text_prefix: ['描述开头加文字', '加在每条描述最前面（例如触发词）', (App.draft.tag || {}).trigger || ''],
+        text_suffix: ['描述结尾加一句', '加在每条描述最后', 'sound: silence, a silent still image.'] }[op];
+      const v = await App.prompt(ask[0], ask[1] + `（作用于：${sc.label}）`, ask[2]); if (!v) return;
+      const kw = op === 'sent_remove' ? { words: v } : { text: v };
+      const r = await api('editor.batch', { dir: S.dir, op, files: sc.files, ext: ext(), args: kw });
+      App.toast(`已修改 ${r.changed} 个标签文件（可撤销）`, 'ok'); P.open(S.dir, true);
+    },
     async batch(op) {
       if (!S.dir) return;
       const sc = P.scope(); let args = {}, opname = op, desc = '';
       const tags = $('#ed-b-tags').value.trim();
       if (op === 'add-front' || op === 'add-back') { if (!tags) return App.toast('先在左边输入框里填要添加的标签', 'bad'); opname = 'add'; args = { tags, position: op === 'add-front' ? 'front' : 'back' }; desc = `把「${tags}」加到${op === 'add-front' ? '最前' : '最后'}`; }
       else if (op === 'remove') { if (!tags) return App.toast('先填要删除的标签', 'bad'); args = { tags }; desc = `删除标签「${tags}」`; }
-      else if (op === 'find_replace') { const f = $('#ed-b-find').value; if (!f) return App.toast('先填要查找的内容', 'bad'); args = { find: f, replace: $('#ed-b-rep').value }; desc = `把「${f}」替换成「${args.replace}」`; }
+      else if (op === 'find_replace') { const f = $('#ed-b-find').value; if (!f) return App.toast('先填要查找的内容', 'bad'); args = { find: f, replace: $('#ed-b-rep').value, regex: $('#ed-b-regex').checked }; desc = `把「${f}」替换成「${args.replace}」`; }
       else if (op === 'dedupe') desc = '去掉重复的标签';
       else if (op === 'sort') { args = { keep: 1 }; desc = '第一个标签（触发词）不动，其余标签按全集出现次数从多到少排序，自然语言句子放最后'; }
       else if (op === 'trigger') { const t = await App.prompt('设置触发词', '触发词（会放到每个标签文件最前面；多个用逗号分隔）', App.draft.tag && App.draft.tag.trigger || ''); if (!t) return; args = { trigger: t }; desc = `把触发词「${t}」放到最前面`; }

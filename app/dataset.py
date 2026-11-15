@@ -17,8 +17,18 @@ def _is_sentence(t):
     return len(t.split()) >= SENTENCE_WORDS or t.endswith(".")
 
 
-def load(d, ext=".txt"):
-    files = cu.list_images(d)
+def find_control_dir(d, control_dir=""):
+    if control_dir and os.path.isdir(control_dir):
+        return control_dir
+    for n in ("_原图", "_control", "_controls"):
+        if os.path.isdir(os.path.join(d, n)):
+            return os.path.join(d, n)
+    return ""
+
+
+def load(d, ext=".txt", control_dir=""):
+    files = cu.list_media(d, True, "both")
+    cd = find_control_dir(d, control_dir)
     items, freq = [], collections.Counter()
     for f in files:
         cap = cu.read_caption(f, ext)
@@ -31,9 +41,13 @@ def load(d, ext=".txt"):
             size = st.st_size
         except OSError:
             size = 0
-        items.append({"path": f, "rel": os.path.relpath(f, d), "caption": cap, "has_caption": cap is not None,
-                      "size": size})
-    return {"dir": d, "items": items, "tags": freq.most_common(), "count": len(items),
+        it = {"path": f, "rel": os.path.relpath(f, d), "caption": cap, "has_caption": cap is not None, "size": size,
+              "kind": "video" if f.lower().endswith(cu.VIDEO_EXTS) else "image"}
+        if cd and it["kind"] == "image":
+            it["controls"] = cu.control_images_for(f, cd)
+        items.append(it)
+    return {"dir": d, "items": items, "tags": freq.most_common(), "count": len(items), "control_dir": cd,
+            "videos": sum(1 for x in items if x["kind"] == "video"),
             "no_caption": sum(1 for x in items if not (x["caption"] or "").strip()),
             "undo": bool(_latest_backup(d))}
 
@@ -97,12 +111,14 @@ def undo(d, ext=".txt"):
 
 # ---------------- 批量操作 ----------------
 def batch(d, op, files=None, ext=".txt", **kw):
-    """op: add / remove / replace / find_replace / dedupe / trigger / sort / clear"""
-    targets = [f for f in (files or cu.list_images(d)) if _inside(d, f)]
+    """op: add / remove / replace / find_replace / dedupe / trigger / sort / clear /
+    sent_remove（删掉包含某些字的句子）/ text_prefix（描述开头加一段）/ text_suffix（描述结尾加一句）"""
+    targets = [f for f in (files or cu.list_media(d, True, "both")) if _inside(d, f)]
     if not targets:
         return {"changed": 0}
     labels = {"add": "添加标签", "remove": "删除标签", "replace": "替换标签", "find_replace": "查找替换",
-              "dedupe": "去除重复标签", "trigger": "设置触发词", "sort": "整理标签顺序", "clear": "清空标签"}
+              "dedupe": "去除重复标签", "trigger": "设置触发词", "sort": "整理标签顺序", "clear": "清空标签",
+              "sent_remove": "删除句子", "text_prefix": "描述开头加文字", "text_suffix": "描述结尾加一句"}
     _backup(d, targets, ext, labels.get(op, op))
     changed = 0
     freq = collections.Counter()
@@ -158,10 +174,39 @@ def batch(d, op, files=None, ext=".txt", **kw):
             cap = ", ".join(head + words + sents)
         elif op == "clear":
             cap = ""
+        elif op == "sent_remove":
+            words = [w.strip().lower() for w in re.split(r"[,，\n]", kw.get("words", "")) if w.strip()]
+            if not words:
+                continue
+            sents = split_sentences(cap)
+            keep = [s for s in sents if not any(w in s.lower() for w in words)]
+            cap = " ".join(keep)
+        elif op == "text_prefix":
+            add = (kw.get("text") or "").strip()
+            if not add or cap.lower().startswith(add.lower()):
+                continue
+            sep = "" if add.endswith((",", ".", "，", "。", " ")) else ", "
+            cap = add + sep + cap.lstrip() if cap.strip() else add
+        elif op == "text_suffix":
+            add = (kw.get("text") or "").strip()
+            if not add or cap.rstrip().lower().endswith(add.lower()):
+                continue
+            body = cap.rstrip()
+            if body and not body.endswith((".", "。", "!", "?", "！", "？", ">")):
+                body += "."
+            cap = (body + " " + add).strip()
         if cap != (old or ""):
             cu.write_caption(f, cap, ext)
             changed += 1
     return {"changed": changed}
+
+
+_SENT = re.compile(r"(?<=[.!?。！？])\s+|(?<=[。！？])|(?<=</d>)\s*")
+
+
+def split_sentences(text):
+    """自然语言描述按句子切开（英文句号 / 中文句号 / H3 对白块各算一句）。"""
+    return [s.strip() for s in _SENT.split(text or "") if s and s.strip()]
 
 
 def remove_image(d, img, ext=".txt"):

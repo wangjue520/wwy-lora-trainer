@@ -230,13 +230,16 @@
     scheduleStats(ms = 300) { clearTimeout(statsTimer); statsTimer = setTimeout(P.stats, ms); },
     async stats() {
       const p = App.params(); let r;
-      try { r = await api('dataset.stats', { params: p }); } catch (e) { return; }
+      try { r = await api('dataset.stats', { params: p, model_type: App.draft.model_type }); } catch (e) { return; }
       lastStats = r; const e = r.estimate;
+      const unit = r.media === 'video' ? '个视频' : '张图', noun = r.media === 'video' ? '视频' : '图片';
       const ga = p.grad_accum || 1, byEpoch = p.steps_mode !== 'steps';
       const multi = r.subsets.length > 1;
-      $('#steps-sub').textContent = (r.num_gpus > 1 ? `${r.num_gpus} 张卡并行：每步共处理 ${p.batch_size || 1}×${r.num_gpus} 张图，每轮步数已按卡数平分。` : '') + (multi ? '多个子集：' + r.subsets.map(s => `${App.base(s.dir)} ${s.images} 张×${s.repeats}`).join('，') + '。' : '') +
+      $('#steps-sub').textContent = (r.num_gpus > 1 ? `${r.num_gpus} 张卡并行：每步共处理 ${p.batch_size || 1}×${r.num_gpus} 张图，每轮步数已按卡数平分。` : '') + (multi ? '多个子集：' + r.subsets.map(s => `${App.base(s.dir)} ${s.images} ${unit.slice(1)}×${s.repeats}`).join('，') + '。' : '') +
         (byEpoch ? '' : '按总步数训练：轮数由总步数换算。') + (ga > 1 ? `梯度累积 ${ga} 步，每轮步数已按累积换算。` : '') +
-        (p.dataset_dir ? '' : '还没设置训练集位置，图片数按 0 计算。');
+        (p.dataset_dir ? '' : `还没设置训练集位置，${noun}数按 0 计算。`) +
+        (r.control ? (r.control.dir ? `原图 ${App.base(r.control.dir)}：配上 ${r.control.pairs} 对` + (r.control.missing ? `，${r.control.missing} 张目标图没有原图` : '') + (r.control.orphans ? `，${r.control.orphans} 张原图没用上` : '') + '。'
+          : '没有原图文件夹（填「原图文件夹」或在训练集里建 _原图 子文件夹）。') : '');
       P.buildCalc(byEpoch);
       const set = (k, v) => { const el = $(`#steps-calc [data-c="${k}"]`); if (!el) return; if (el.tagName === 'INPUT') { if (document.activeElement !== el) el.value = v; } else el.textContent = v; };
       set('images', e.images);
@@ -256,7 +259,11 @@
         $('#steps-sub').textContent += '训练集里没有「数字_名字」格式的子文件夹（训练集文件夹本身的名字不算），「沿用文件夹名里的重复次数」不起作用，按「每张重复」算。';
       set('batch_size', p.batch_size || 1); set('per_epoch', e.steps_per_epoch);
       set('epochs', byEpoch ? (p.epochs || 1) : e.epochs); set('max_train_steps', byEpoch ? e.total_steps : (p.max_train_steps || 0));
-      $('#p-basic-hint').textContent = p.dataset_dir ? (e.images ? `训练集共 ${e.images} 张图` : '训练集里没有图片！') : '';
+      const k0 = $('#steps-calc [data-c="images"]');
+      if (k0) { k0.parentElement.querySelector('.k').textContent = noun; k0.parentElement.querySelector('.en').textContent = r.media === 'video' ? 'VIDEOS' : 'IMAGES'; }
+      const kr = $('#steps-calc [data-c="repeats"]');
+      if (kr) kr.parentElement.querySelector('.k').textContent = r.media === 'video' ? '每个重复' : '每张重复';
+      $('#p-basic-hint').textContent = p.dataset_dir ? (e.images ? `训练集共 ${e.images} ${unit}` : `训练集里没有${noun}！`) : '';
     },
     // 总步数栏：重复次数、单批数量、轮数（按总步数模式时是总步数）直接在栏里改
     buildCalc(byEpoch) {
@@ -288,8 +295,8 @@
     async checkDataset(manual) {
       const p = App.params();
       if (!p.dataset_dir) { App.toast('先设置训练集位置', 'bad'); return; }
-      const r = await api('dataset.check', { dir: p.dataset_dir, ext: p.caption_extension });
-      if (!r.issues.length) { App.toast(`训练集没有问题：${r.stats.images} 张图，都有标签`, 'ok'); return; }
+      const r = await api('dataset.check', { dir: p.dataset_dir, ext: p.caption_extension, model_type: App.draft.model_type, params: p });
+      if (!r.issues.length) { App.toast(`训练集没有问题：${r.stats.images} ${(App.spec() || {}).media === 'video' ? '个视频' : '张图'}，都有标签`, 'ok'); return; }
       // 手动检查时也走同一个确认弹窗；清理动作需要传训练集目录
       r.issues.forEach(i => i.fixes.forEach(f => { if (f.id === 'clean_dataset') f.data.dataset_dir = p.dataset_dir; }));
       const issues = r.issues.map(i => Object.assign({}, i, { fixes: i.fixes.filter(f => f.id !== 'ignore') }));

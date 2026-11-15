@@ -129,15 +129,35 @@
         msgs.push('SDXL 测试图用训练中的大模型 + 当前 LoRA 生成，28 步、CFG 5–7 即可；采样器在「高级参数 → 其他」里改。');
         if (/pony/i.test(c.models.dit || '') && !/score_\d/.test(s.prompts.map(x => x.prompt).join(' ')))
           msgs.push('Pony 模型的提示词建议在前面加 score_9, score_8_up, score_7_up。');
+      } else if (/^minimax_h3/.test(spec.id)) {
+        msgs.push(spec.id === 'minimax_h3' ? 'H3 测试出 mp4 视频（带声音），帧数跟随「每段帧数」；没有 CFG 和反向提示词（CFG 这一格不起作用）。出一段 5 秒视频在 3090 上要几分钟，间隔别设太密。'
+          : 'H3 图像模式出 png；没有 CFG 和反向提示词。提示词结尾写 sound: silence，和训练集一致。');
+        if (p.loss_method === 'adapter') msgs.push('⚠ 用训练适配器训练时，测试图是去蒸馏后的模型出的，偏淡、像低 CFG，不代表最终效果。');
+        msgs.push('出图前要先加载文本编码器 Qwen3-VL-32B，开了分层交换时第一次出图要多等一两分钟。');
+      } else if (spec.id === 'qwen_image_edit') {
+        msgs.push('编辑模型的测试图要给原图：每条提示词下面选一张原图，提示词写编辑指令，没填原图的那条不出图。CFG 4 左右、30 步。');
+      } else if (spec.id === 'qwen_image21') {
+        msgs.push('Qwen-Image-2.1 用 DiffSynth-Studio 训练，训练中不出测试图；每轮保存的 LoRA 拿到 ComfyUI / WebUI 里出图对比。');
+      } else if (spec.id === 'qwen_image') {
+        msgs.push('Qwen-Image 测试图：CFG 4 左右、30 步；中英文提示词都可以。');
       } else msgs.push('Anima 测试图用训练中的模型 + 当前 LoRA 直接生成，30 步左右即可。');
       if (s.enabled && s.follow_save === false && !(s.every_n_steps > 0) && !(s.every_n_epochs > 0)) msgs.push('⚠ 没设置间隔，只会在训练开始前（如果勾了）出图。');
       $('#s-hint').textContent = msgs.join(' ');
     },
+    // 底模需要的额外输入：编辑模型要原图，H3 首尾帧训练要首帧 / 尾帧
+    promptExtras() {
+      const spec = App.spec() || {}, p = App.params();
+      if (spec.control === 'edit') return [{ k: 'control_image', ph: '测试用的原图（必填，多张用 ; 分隔）' }];
+      if (spec.id === 'minimax_h3' && p.h3_task === 'fl2va') return [{ k: 'first_frame', ph: '首帧图片（首尾帧训练出测试视频要用）' }, { k: 'last_frame', ph: '尾帧图片（可选）' }];
+      return [];
+    },
     renderPrompts() {
       const s = App.cur().sample, el = $('#s-prompts'); el.innerHTML = '';
+      const extra = P.promptExtras(), noNeg = /^minimax_h3/.test((App.spec() || {}).id || '');
       s.prompts.forEach((p, i) => {
         const r = h(`<div class="prompt-row"><div class="pi">${i + 1}</div>
-          <div><textarea data-k="prompt" placeholder="提示词"></textarea><input type="text" data-k="negative" placeholder="反向提示词（可选）" style="margin-top:4px"></div>
+          <div><textarea data-k="prompt" placeholder="提示词"></textarea>${noNeg ? '' : '<input type="text" data-k="negative" placeholder="反向提示词（可选）" style="margin-top:4px">'}
+          ${extra.map(x => `<div class="row" style="margin-top:4px;gap:4px"><input type="text" data-k="${x.k}" placeholder="${x.ph}" style="flex:1"><button class="btn sm" data-pick="${x.k}" title="选择图片">选择</button></div>`).join('')}</div>
           <input type="number" data-k="width" step="64"><input type="number" data-k="height" step="64"><input type="number" data-k="steps"><input type="number" data-k="cfg" step="0.5"><input type="number" data-k="seed">
           <button class="icon-btn" title="删除">✕</button></div>`);
         App.$$('[data-k]', r).forEach(inp => {
@@ -145,6 +165,12 @@
           inp.onchange = () => { p[k] = inp.type === 'number' ? (inp.value === '' ? '' : Number(inp.value)) : inp.value; s.auto_default = false; App.saveDraft(); P.renderApply(); };
         });
         r.querySelector('.icon-btn').onclick = () => { s.prompts.splice(i, 1); s.auto_default = false; App.saveDraft(); P.renderPrompts(); };
+        App.$$('[data-pick]', r).forEach(b => b.onclick = async () => {
+          const k = b.dataset.pick, f = await App.pick({ title: '选择图片', dir: false, exts: ['.png', '.jpg', '.jpeg', '.webp', '.bmp'], start: p[k] || App.params().dataset_dir || '' });
+          if (!f) return;
+          p[k] = k === 'control_image' && p[k] && /2509|2511/.test((App.cur().models || {}).dit || '') ? p[k] + ';' + f : f;
+          s.auto_default = false; App.saveDraft(); P.renderPrompts();
+        });
         el.append(r);
       });
       if (!s.prompts.length) el.innerHTML = '<div class="hint">没有提示词，点「添加一条」。</div>';

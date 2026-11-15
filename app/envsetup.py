@@ -21,9 +21,20 @@ ENGINES = {
     "sd-scripts": {"repo": "https://github.com/kohya-ss/sd-scripts", "branch": "main", "dir": paths.SD_SCRIPTS},
     "musubi-tuner": {"repo": "https://github.com/kohya-ss/musubi-tuner", "branch": "main", "dir": paths.MUSUBI},
 }
+ENGINE_REGISTRY_EXTRA = {}   # 可选引擎（extra_engines.py）：不参与自动同步，只借用下面的代码获取逻辑
+
+
+def _eng(name):
+    return ENGINES.get(name) or ENGINE_REGISTRY_EXTRA[name]
+
+
 # flash-linear-attention：MOSS-Image 的文本编码器 Qwen3.5 的 Gated DeltaNet 层用它的 Triton 内核（没有就退回很慢的 PyTorch 实现）
 EXTRA_PKGS = ["pillow", "huggingface-hub", "numpy", "dadaptation", "flash-linear-attention==0.5.2",
               "lycoris-lora==4.0.0"]   # MOSS 专用引擎（moss_trainer）的 LoRA / LoKr / LoHa
+# 视频反推：对白转写。faster-whisper 的依赖里有 CPU 版 onnxruntime，会和反推用的 onnxruntime-gpu 打架，所以不带依赖装，
+# 它真正要的 ctranslate2 单独装（tokenizers / av / huggingface-hub 训练环境里本来就有）
+MEDIA_PKGS = ["ctranslate2>=4.5"]
+MEDIA_NODEPS = ["faster-whisper==1.2.1"]
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -200,7 +211,7 @@ def pins():
 
 def head(name):
     """引擎当前的完整提交号（git 仓库）或 zip 包记下的版本。"""
-    d = ENGINES[name]["dir"]
+    d = _eng(name)["dir"]
     g = _git()
     if g and os.path.isdir(os.path.join(d, ".git")):
         try:
@@ -214,7 +225,7 @@ def head(name):
 
 def fetch_engine(job, name, update=False, ref=None):
     """准备引擎代码。update：更新到 ref（提交号；None = 远端最新）。"""
-    e = ENGINES[name]
+    e = _eng(name)
     d = e["dir"]
     g = _git()
     if os.path.isdir(os.path.join(d, ".git")) and g:
@@ -258,7 +269,7 @@ def fetch_engine(job, name, update=False, ref=None):
 
 
 def _zip_download(job, name, ref=None):
-    e = ENGINES[name]
+    e = _eng(name)
     url = f"{e['repo']}/archive/{ref}.zip" if ref else f"{e['repo']}/archive/refs/heads/{e['branch']}.zip"
     tmp = os.path.join(paths.ENGINES, name + ".zip")
     netpick.download_file(job, netpick.rank_github(url), tmp, f" {name} 源码包")
@@ -450,6 +461,11 @@ def _deps(job, torch_ver, upgrade=False, p0=0.6):
         # flash-linear-attention 是 MOSS-Image 文本编码器的加速项，装不上只影响速度，不该挡住整个环境
         job.write(f"⚠ 加速组件没全装上（{e}），先装其余依赖")
         _pip(job, [p for p in EXTRA_PKGS if not p.startswith("flash-linear-attention")] + [onnxruntime_spec()] + pin)
+    try:   # 视频反推的对白转写；装不上只影响这一项
+        _pip(job, MEDIA_PKGS + pin)
+        _pip(job, ["--no-deps"] + MEDIA_NODEPS)
+    except Exception as e:
+        job.write(f"⚠ 对白转写组件（faster-whisper）没装上，视频反推的「转写对白」用不了：{e}")
     m = re.match(r"(\d+)\.(\d+)", torch_ver or "")
     if os.name == "nt" and m and int(m.group(1)) == 2 and int(m.group(2)) >= 6:
         tm = int(m.group(2)) - 4
@@ -478,7 +494,7 @@ def deps_fingerprint():
             h.update(open(f, "rb").read())
         except OSError:
             h.update(b"-")
-    h.update(json.dumps(EXTRA_PKGS + [onnxruntime_spec()]).encode())
+    h.update(json.dumps(EXTRA_PKGS + [onnxruntime_spec()] + MEDIA_PKGS + MEDIA_NODEPS).encode())
     return h.hexdigest()[:16]
 
 

@@ -9,6 +9,23 @@
     { id: 'hybrid', name: 'WD14 + 自然语言', desc: '先打标签，再把标签交给自然语言模型参考写描述，两者合在一起。' },
     { id: 'api', name: 'API 自然语言', desc: 'OpenAI / Gemini / 通义 / 硅基流动等，不占显卡，按量计费。' },
   ];
+  // 视频 / 编辑配对能用的方式
+  const MODES_VIDEO = [
+    { id: 'vlm', name: 'Qwen3-VL 看画面', desc: '本地抽帧看视频写描述；勾「转写对白」时用 Whisper 把说的话写成 <d>[语言] …</d>。' },
+    { id: 'omni', name: '全模态（画面 + 声音）', desc: 'Qwen2.5-Omni / Qwen3-Omni 同时看画面、听声音，音乐、环境声、人声都能写进 sound:。' },
+    { id: 'api', name: 'API', desc: '每个视频均匀抽 8 帧发给支持多图的 API 模型。' },
+  ];
+  const MODES_PAIR = [
+    { id: 'vlm', name: 'Qwen3-VL 写编辑指令', desc: '原图和目标图一起看，写出「把原图改成目标图」的指令。' },
+    { id: 'api', name: 'API 写编辑指令', desc: '原图和目标图一起发给支持多图的 API 模型。' },
+    { id: 'fixed', name: '统一指令', desc: '整批是同一种编辑（上色、线稿转彩图、去背景…），全部写同一句指令，不用跑模型。' },
+  ];
+  const TARGETS = [['image', '图片'], ['video', '视频'], ['pair', '编辑配对（原图 → 目标图）']];
+  const VIDEO_PRESET_NAMES = [['h3', 'MiniMax H3 格式（画面 + 镜头 + sound:）'], ['detailed', '详细描述'], ['short', '简短描述'],
+    ['style', '练画风（不描述画风）'], ['zh', '中文描述'], ['custom', '自定义']];
+  const EDIT_PRESET_NAMES = [['short', '简短指令（推荐）'], ['detailed', '详细指令（写清楚改了什么、保留什么）'], ['zh', '中文指令'],
+    ['multi', '多张原图合成（Picture 1 / 2 …）'], ['custom', '自定义']];
+  const specTarget = () => { const s = App.spec() || {}; return s.media === 'video' ? 'video' : (s.control === 'edit' ? 'pair' : 'image'); };
   // 给自然语言模型的提示词模板（文字在 captionutil.PROMPT_PRESETS）。练画风不写画风、练人物不写人物固有特征，留给触发词去学
   const PRESETS = [
     ['moss', 'MOSS 官方风格（通用 / 练人物，保留图中文字）'], ['moss_style', 'MOSS · 练画风（不描述画风）'],
@@ -27,12 +44,15 @@
     api: { preset: 'Google Gemini', base_url: App.state.tagger.api_presets[1].base_url, model: App.state.tagger.api_presets[1].model, api_key: '', concurrency: 4,
       fallback_local: true, fallback_model: 'qwen3vl8b' },
     hybrid_keep_tags: true, trigger: '', existing: 'overwrite', ext: '.txt',
+    target: specTarget(), vmode: 'vlm', pmode: 'vlm',
+    media: { preset: 'h3', edit_preset: 'short', prompt: '', video_fps: 2, max_frames: 24, dialogue: true, whisper_model: 'large-v3-turbo',
+      whisper_lang: '', omni_model: 'qwen25omni7b', control_dir: '', describe_target: false, fixed_text: '' },
   });
 
   const P = App.pages.tag = {
     init() {
       const d = App.draft.tag = Object.assign(defaults(), App.draft.tag || {});
-      ['wd14', 'vlm', 'api'].forEach(k => d[k] = Object.assign(defaults()[k], d[k] || {}));
+      ['wd14', 'vlm', 'api', 'media'].forEach(k => d[k] = Object.assign(defaults()[k], d[k] || {}));
       $('#tag-dir').onchange = e => { d.dir = e.target.value.trim(); App.saveDraft(); P.dirHint(); App.syncDataset(d.dir, 'tag'); };
       $('#tag-dir-browse').onclick = async () => { const p = await App.pick({ title: '选择要反推的训练集', start: $('#tag-dir').value }); if (p) { $('#tag-dir').value = p; $('#tag-dir').onchange({ target: { value: p } }); } };
       $('#tag-dir-sync').onclick = () => { const p = App.params().dataset_dir; if (p) { $('#tag-dir').value = p; $('#tag-dir').onchange({ target: { value: p } }); } };
@@ -49,6 +69,7 @@
     show() {
       const d = T();
       if (!d.mode_chosen) d.mode = specMode();
+      if (!d.target_chosen) d.target = specTarget();
       if (!d.dir) d.dir = App.params().dataset_dir || App.state.tagger.last_dir || '';
       $('#tag-dir').value = d.dir || ''; $('#tag-trigger').value = d.trigger || ''; $('#tag-ext').value = d.ext || '.txt';
       P.dirHint(); P.renderModes(); P.renderOpts(); P.renderSeg();
@@ -80,10 +101,38 @@
     async dirHint() {
       const d = T().dir; const el = $('#tag-dir-hint');
       if (!d) { el.textContent = ''; return; }
-      try { const r = await api('fs.list', { path: d }); el.textContent = `文件夹里有 ${r.images} 张图片（包括子文件夹的会一起处理）`; el.className = 'hint'; }
+      try {
+        const r = await api('fs.list', { path: d }), tgt = T().target;
+        el.textContent = tgt === 'video' ? `文件夹里有 ${r.videos} 个视频（包括子文件夹的会一起处理）` : `文件夹里有 ${r.images} 张图片（包括子文件夹的会一起处理）`
+          + (tgt === 'pair' ? '，原图在「原图文件夹」或 _原图 子文件夹里同名配对' : '');
+        el.className = 'hint';
+      }
       catch (e) { el.textContent = e.message; el.className = 'hint bad'; }
     },
+    // 当前反推对象下选的方式：图片用 mode，视频用 vmode，编辑配对用 pmode
+    curMode() { const d = T(); return d.target === 'video' ? d.vmode : (d.target === 'pair' ? d.pmode : d.mode); },
+    renderTargets() {
+      let el = $('#tag-targets');
+      if (!el) { el = h('<div id="tag-targets" class="row" style="gap:8px;margin-bottom:10px"><span class="muted">反推对象</span><div class="seg"></div></div>'); $('#tag-modes').before(el); }
+      const seg = el.querySelector('.seg'), d = T();
+      seg.innerHTML = TARGETS.map(([k, n]) => `<button data-v="${k}" class="${d.target === k ? 'on' : ''}">${n}</button>`).join('');
+      App.$$('button', seg).forEach(b => b.onclick = () => { d.target = b.dataset.v; d.target_chosen = true; App.saveDraft(); P.dirHint(); P.renderModes(); P.renderOpts(); });
+    },
     renderModes() {
+      P.renderTargets();
+      const d0 = T();
+      if (d0.target !== 'image') {
+        const el = $('#tag-modes'); el.innerHTML = '';
+        $('#tag-mode-hint').textContent = d0.target === 'video' ? '视频训练集（mp4 / mov / webm …）：每个视频写一段描述，存成同名 .txt。'
+          : '编辑模型训练集：目标图（修改后）旁边写编辑指令；原图放「原图文件夹」或训练集里的 _原图 子文件夹，同名配对。';
+        (d0.target === 'video' ? MODES_VIDEO : MODES_PAIR).forEach(m => {
+          const key = d0.target === 'video' ? 'vmode' : 'pmode';
+          const c = h(`<div class="mode-card ${d0[key] === m.id ? 'on' : ''}"><b>${m.name}</b><span>${m.desc}</span></div>`);
+          c.onclick = () => { d0[key] = m.id; App.saveDraft(); P.renderModes(); P.renderOpts(); };
+          el.append(c);
+        });
+        return;
+      }
       const el = $('#tag-modes'), spec = App.spec(); el.innerHTML = '';
       $('#tag-mode-hint').textContent = spec ? ({ natural: `${spec.label} 用自然语言描述效果最好`,
         tags: `${spec.label} 用 D 站标签（WD14）效果最好` + (spec.id === 'sdxl' ? '，Illustrious / NoobAI 就是用 D 站标签训练的' : '') }[spec.caption_style]
@@ -95,8 +144,8 @@
       });
     },
     renderOpts() {
-      const d = T(), el = $('#tag-opts'), mode = d.mode; el.innerHTML = '';
-      $('#tag-opt-title').textContent = { wd14: 'WD14 选项', vlm: '自然语言模型', hybrid: 'WD14 + 自然语言选项', api: 'API 设置' }[mode];
+      const d = T(), el = $('#tag-opts'), mode = P.curMode(); el.innerHTML = '';
+      $('#tag-opt-title').textContent = { wd14: 'WD14 选项', vlm: '自然语言模型', hybrid: 'WD14 + 自然语言选项', api: 'API 设置', omni: '全模态模型', fixed: '统一指令' }[mode];
       const tg = App.state.tagger;
       const grid = h('<div class="form-grid"></div>'); el.append(grid);
       const row = (label, node, help) => { grid.append(h(`<label>${esc(label)}</label>`)); grid.append(node); if (help) grid.append(h(`<div class="fg-help">${esc(help)}</div>`)); };
@@ -105,6 +154,7 @@
       const txt = (obj, key, ph = '', type = 'text') => { const i = h(`<input type="${type}" placeholder="${esc(ph)}">`); i.value = obj[key] || ''; i.onchange = () => { obj[key] = i.value; App.saveDraft(); }; return i; };
       const chk = (obj, key, label) => { const c = h(`<label class="chk-row" style="justify-self:start"><input type="checkbox"><i></i><span>${esc(label)}</span></label>`); const cb = c.querySelector('input'); cb.checked = !!obj[key]; cb.onchange = () => { obj[key] = cb.checked; App.saveDraft(); }; return c; };
 
+      if (d.target !== 'image') { P.renderMediaOpts(grid, row, sel, num, txt, chk, mode); return; }
       if (mode === 'wd14' || mode === 'hybrid') {
         const w = d.wd14;
         // 启动器「WD14 反推」已经下载过的模型直接用，不重复下载
@@ -183,18 +233,77 @@
         row('', tb);
       }
     },
+    renderMediaOpts(grid, row, sel, num, txt, chk, mode) {
+      const d = T(), m = d.media, tg = App.state.tagger, v = d.vlm, video = d.target === 'video';
+      const qwen = Object.entries(tg.vlm).filter(([k]) => /^qwen3vl/.test(k));
+      if (mode === 'vlm') {
+        if (!/^qwen3vl/.test(v.model)) { v.model = 'qwen3vl8b'; App.saveDraft(); }
+        row('看图模型', sel(v, 'model', qwen.map(([k, x]) => [k, `${x.label} · 约 ${x.size_gb} GB`])), video ? '看视频 / 一次看几张图要用 Qwen3-VL' : '原图和目标图一起看，要用 Qwen3-VL');
+        row('精度', sel(v, 'quant', [['auto', '自动（按剩余显存选，推荐）'], ['bf16', 'bf16'], ['8bit', '8bit'], ['4bit', '4bit']]));
+      }
+      if (mode === 'omni') {
+        row('全模态模型', sel(m, 'omni_model', Object.entries(tg.omni).map(([k, x]) => [k, `${x.label} · 下载约 ${x.size_gb} GB`])),
+          '能直接听视频里的声音，sound: 写得更准；都用 4bit 加载。Qwen3-Omni 效果最好但慢、下载大，24 GB 显卡只适合 30 秒以内的片段。');
+      }
+      if (mode === 'api') P.renderApiRows(row, txt, num, chk, sel);
+      if (mode === 'fixed') {
+        const ta = h('<textarea rows="3" placeholder="例如：Colorize this black-and-white line art with vivid colors."></textarea>'); ta.value = m.fixed_text || '';
+        ta.onchange = () => { m.fixed_text = ta.value; App.saveDraft(); };
+        row('指令内容', ta, '每张目标图都写这一句（前面会加上触发词）。');
+        return;
+      }
+      if (video) {
+        row('描述格式', sel(m, 'preset', VIDEO_PRESET_NAMES, () => P.renderOpts()));
+        if (m.preset === 'custom') { const ta = h('<textarea rows="4"></textarea>'); ta.value = m.prompt || tg.video_prompts.h3; ta.onchange = () => { m.prompt = ta.value; App.saveDraft(); }; row('给模型的指令', ta); }
+        else row('', h(`<div class="hint" style="margin:0">${esc(tg.video_prompts[m.preset] || '')}</div>`));
+        if (mode !== 'api') {
+          row('抽帧频率（每秒几帧）', num(m, 'video_fps', 0.5), '默认每秒 2 帧；短片段可以调到 4');
+          row('最多看几帧', num(m, 'max_frames', 1), '帧越多越准，也越吃显存；24 GB 显卡 24–32 帧');
+        }
+        row('', chk(m, 'dialogue', '转写对白（Whisper），写成 H3 的 <d>[语言] …</d>'));
+        row('转写模型', sel(m, 'whisper_model', Object.entries(tg.whisper).map(([k, x]) => [k, x.label])), '第一次使用自动下载（约 1.6 GB）。');
+        row('对白语言', txt(m, 'whisper_lang', '留空自动识别；例如 zh / en / ja'));
+      } else {
+        row('原图文件夹', (() => {
+          const w = h('<div class="row" style="gap:6px"><input type="text" placeholder="留空：用训练集里的 _原图 子文件夹" style="flex:1"><button class="btn sm">选择</button></div>');
+          const i = w.querySelector('input'); i.value = m.control_dir || '';
+          i.onchange = () => { m.control_dir = i.value.trim(); App.saveDraft(); P.dirHint(); };
+          w.querySelector('button').onclick = async () => { const p = await App.pick({ title: '选择原图文件夹', start: m.control_dir || d.dir }); if (p) { m.control_dir = p; App.saveDraft(); P.renderOpts(); P.dirHint(); } };
+          return w;
+        })(), '原图和目标图同名（扩展名可以不同）；多张原图用 名字_0、名字_1 …');
+        row('指令格式', sel(m, 'edit_preset', EDIT_PRESET_NAMES, () => P.renderOpts()));
+        if (m.edit_preset === 'custom') { const ta = h('<textarea rows="4"></textarea>'); ta.value = m.prompt || tg.edit_prompts.short; ta.onchange = () => { m.prompt = ta.value; App.saveDraft(); }; row('给模型的指令', ta); }
+        else row('', h(`<div class="hint" style="margin:0">${esc(tg.edit_prompts[m.edit_preset] || '')}</div>`));
+        row('', chk(m, 'describe_target', '指令后面再加一句描述目标图'));
+      }
+      row('最长输出', num(v, 'max_tokens', 1), 'token 数');
+    },
+    renderApiRows(row, txt, num, chk, sel) {
+      const d = T(), a = d.api, tg = App.state.tagger;
+      const pre = h(`<select>${tg.api_presets.map(x => `<option>${esc(x.name)}</option>`).join('')}<option>自定义</option></select>`);
+      pre.value = a.preset || '自定义';
+      pre.onchange = () => { const x = tg.api_presets.find(x => x.name === pre.value); a.preset = pre.value; if (x) { a.base_url = x.base_url; a.model = x.model; } App.saveDraft(); P.renderOpts(); };
+      row('服务商', pre);
+      row('接口地址', txt(a, 'base_url', 'https://…/v1'), 'OpenAI 兼容格式（…/v1/chat/completions），要支持一次发多张图');
+      row('API Key', txt(a, 'api_key', 'sk-…', 'password'), '只保存在本机 data/draft.json');
+      row('模型名', txt(a, 'model', '必须是支持图片输入的模型'));
+      row('同时请求数', num(a, 'concurrency', 1));
+    },
     async start() {
       const d = T();
       if (!d.mode_chosen) d.mode = specMode();
+      if (!d.target_chosen) d.target = specTarget();
+      const mode = P.curMode();
       if (!d.dir) { App.toast('先选择训练集文件夹', 'bad'); return; }
-      if (d.mode !== 'api' && !App.state.env.env) {
+      if (mode !== 'api' && !App.state.env.env) {
         const st = await api('env.status'); App.state.env = st;
         if (!st.env) { App.toast('本地反推需要先安装训练环境；API 反推不需要', 'bad', '去安装', () => App.go('settings'), 10000); return; }
       }
       const training = (App.queue ? App.queue.tasks : []).some(t => t.status === 'running');
-      if (training && d.mode !== 'api' && !(await App.confirm('正在训练', '现在有任务在训练，本地反推会和训练抢显存，可能导致训练显存不足报错。仍然开始吗？', '仍然开始', true))) return;
+      if (training && mode !== 'api' && !(await App.confirm('正在训练', '现在有任务在训练，本地反推会和训练抢显存，可能导致训练显存不足报错。仍然开始吗？', '仍然开始', true))) return;
       if (d.existing === 'overwrite' && !(await App.confirm('覆盖已有标签', '已有的标签文件会被覆盖（不会备份）。确定开始吗？', '开始反推'))) return;
-      const cfg = { dataset_dir: d.dir, mode: d.mode, wd14: d.wd14, vlm: d.vlm, api: d.api, hybrid_keep_tags: d.hybrid_keep_tags,
+      const media = Object.assign({}, d.media, d.target === 'pair' ? { preset: d.media.edit_preset } : {});
+      const cfg = { dataset_dir: d.dir, mode, target: d.target, media, wd14: d.wd14, vlm: d.vlm, api: d.api, hybrid_keep_tags: d.hybrid_keep_tags,
         out: { trigger: d.trigger, existing: d.existing, ext: d.ext } };
       try { jobId = await api('tag.start', { cfg }); } catch (e) { App.toast(e.message, 'bad'); return; }
       $('#tag-log').innerHTML = ''; P.watch();

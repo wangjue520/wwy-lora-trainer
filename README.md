@@ -3,7 +3,7 @@
 > **Linux / 云主机**：`./install.sh` 装环境，`./start.sh` 启动，详见 [README-Linux.md](README-Linux.md)。
 > Windows 照旧双击 `启动LoRA训练器.bat`。
 
-和 WWY 启动器同一套操作逻辑和界面风格的 LoRA 训练器。目前支持 **Anima**、**Krea 2**、**SDXL**（Illustrious / NoobAI / Pony 等）和 **MOSS-Image**，训练引擎是 kohya-ss 的官方实现（MOSS-Image 还可以切换到专用引擎）：
+和 WWY 启动器同一套操作逻辑和界面风格的 LoRA 训练器。目前支持 **Anima**、**Krea 2**、**SDXL**（Illustrious / NoobAI / Pony 等）、**MOSS-Image**、**MiniMax H3**（视频 + 图像）、**Qwen-Image**（千问生图）、**Qwen-Image-Edit**（千问编辑）和 **Qwen-Image-2.1**，训练引擎是 kohya-ss 的官方实现（MOSS-Image 还可以切换到专用引擎；Qwen-Image-2.1 用可选引擎 DiffSynth-Studio）：
 
 | 底模 | 引擎 | 训练脚本 |
 |---|---|---|
@@ -12,6 +12,11 @@
 | MOSS-Image（同上，模型设置里切换引擎；bf16 单文件 + 官方 VAE；**仅 Linux**，Windows 下不显示） | MOSS 专用引擎（[waw1w1/moss_image_trainer](https://github.com/waw1w1/moss_image_trainer)，已获作者同意整合在 `moss_trainer/`） | `moss_trainer.cli cache` → `train`（LyCORIS：LoRA / LoCon / LoHa / LoKr） |
 | SDXL（单文件大模型，含 Illustrious / NoobAI / Pony / Animagine 等微调） | [sd-scripts](https://github.com/kohya-ss/sd-scripts) | `sdxl_train_network.py` + `networks.lora`（v-pred 模型自动开 v-parameterization + zero terminal SNR） |
 | Krea 2（12B MMDiT + Qwen3-VL-4B） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | `krea2_cache_latents.py` → `krea2_cache_text_encoder_outputs.py` → `krea2_train_network.py` |
+| MiniMax H3 · 视频 LoRA（50 块单流 DiT + Qwen3-VL-32B + 视频 / 音频 VAE；FL2VA 主模型，bf16 / int8 ConvRot，full / pruned） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | `minimax_h3_cache_latents.py` → `minimax_h3_cache_text_encoder_outputs.py` → `minimax_h3_train_network.py`（文生视频 T2VA / 首尾帧 FL2VA；视频带音轨时连声音一起练；官方模型是 CFG 蒸馏的，损失方法三选一：guidance loss（默认）/ 训练适配器 / teacher matching） |
+| MiniMax H3 · 图像 LoRA（同上，卡片下切换「训练类型」） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | 同上 + `--one_frame --video_only`（单帧模式，练出的 LoRA 出图、出视频都能用） |
+| Qwen-Image（20B MMDiT + Qwen2.5-VL-7B；原版 / 2512，单文件或官方 diffusers 分片） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | `qwen_image_cache_latents.py` → `qwen_image_cache_text_encoder_outputs.py` → `qwen_image_train_network.py` |
+| Qwen-Image-Edit（Edit / 2509 / 2511，自动判断版本） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | 同上 + `--model_version edit-2511` 等；训练集 = 目标图 + 同名编辑指令，原图放「原图文件夹」或训练集里的 `_原图` 子文件夹 |
+| Qwen-Image-2.1（7B 单流 DiT + Qwen3-VL-8B + RGBA VAE；生图和编辑同一个模型） | [DiffSynth-Studio](https://github.com/modelscope/DiffSynth-Studio)（可选引擎，独立环境 `envs/diffsynth`） | `examples/qwen_image_21/model_training/train.py`（训练器包一层显示进度、画 loss 曲线） |
 
 ## 使用
 
@@ -25,9 +30,10 @@
 3. **高级参数**：按显存一键套用；梯度检查点在最上面；保存名称、训练集、每张图重复次数（不用改文件夹名）、轮数 / 总步数、保存间隔、批量、dim、alpha；实时计算总步数；学习率；其它高级设置。
 4. **图片爬取**：从 Danbooru 按标签爬训练图并生成标签。标签框接入 [Danbooru 中英字典](https://github.com/wangjue520/danbooru-zh-dict)：中文 / 英文 / 别名都能搜，只能添加 D 站正式标签（别名自动换成正式名，拼错会提示正确写法）；过滤预设「人物 LoRA」（只要单人图）、「画风 LoRA」（去掉草图、线稿、截图等）、「通用去噪」。名额不够时自动把一部分标签、排序、黑名单改到本地处理，不会因为「标签太多」失败；开始前检查标签是否存在并给出纠正建议；可按分数 / 收藏全局精确排序、限制最小分辨率和分级；爬完一键设为训练集。
 5. **标签反推**：WD14 / 本地自然语言（ToriiGate 0.5、JoyCaption Beta One、Qwen3-VL abliterated）/ WD14+自然语言混合 / API（OpenAI 兼容）；触发词。
-6. **标签编辑**：反推完自动打开那组训练集；**触发词**：自动判断主触发词（出现最多的角色）、角色特征、服装（按出现比例或一张典型图片），主触发词放在每个标签文件最前面、其余标签顺序不变，可选精简掉特征标签；标签统计、筛选、批量增删改、拖动排序、自动补全，批量操作可撤销。
+   反推对象可以切换：**图片** / **视频**（Qwen3-VL 按时间抽帧看视频；或全模态模型 Qwen2.5-Omni-7B / Qwen3-Omni-30B 连声音一起听，音乐、环境声、人声写进 `sound:`；可选 Whisper 把对白转写成 H3 的 `<d>[语言] …</d>`；预设有 MiniMax H3 格式、详细、简短、练画风、中文）/ **编辑配对**（原图和目标图一起交给 Qwen3-VL 或 API，写出「把原图改成目标图」的编辑指令；多张原图按 Picture 1 / 2 指代；整批是同一种编辑时可以直接写统一指令）。
+6. **标签编辑**：反推完自动打开那组训练集；视频直接在右边播放（带声音、可拖动进度），编辑模型的训练集在目标图下面显示原图；自然语言描述可以切到「句子」视图按句删改、拖动排序，批量操作多了按句删除、开头加文字、结尾加一句、正则替换；**触发词**：自动判断主触发词（出现最多的角色）、角色特征、服装（按出现比例或一张典型图片），主触发词放在每个标签文件最前面、其余标签顺序不变，可选精简掉特征标签；标签统计、筛选、批量增删改、拖动排序、自动补全，批量操作可撤销。
 7. **训练中测试**：每 N 步用固定提示词和种子出一组图，表格对比各步数效果（Krea 2 可用 Turbo 8 步出图）。
-8. **训练器设置**：一键更新、训练环境安装 / 修复、国内 / 国外网络、端口、界面风格、显卡选择、训练集文件夹同步（爬图保存位置 / 标签反推 / 标签编辑 / 高级参数的训练集改一处全跟着变）等。
+8. **训练器设置**：一键更新、训练环境安装 / 修复、可选训练引擎（DiffSynth-Studio、AI Toolkit，各装在 `envs/` 下的独立环境，用到时再装）、国内 / 国外网络、端口、界面风格、显卡选择、训练集文件夹同步（爬图保存位置 / 标签反推 / 标签编辑 / 高级参数的训练集改一处全跟着变）等。
 
 ### 自动处理（不用管）
 

@@ -647,3 +647,10 @@ body.diag-open #main { margin-right: min(520px, 92vw); }
 .dg-foot .row { display: flex; align-items: center; gap: 8px; }
 #dg-memo { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
 #dg-memo-text { flex: 1; white-space: pre-wrap; }
+
+/* 标签编辑：视频 / 编辑配对 */
+.thumb .tkind { position: absolute; right: 4px; bottom: 42px; background: rgba(0,0,0,.65); color: #fff; font: 10px var(--mono); padding: 1px 5px; }
+.ed-pair { display: flex; align-items: center; gap: 6px; padding: 6px 10px 0; flex-wrap: wrap; }
+.ed-pair img { height: 64px; max-width: 96px; object-fit: contain; border: 1px solid var(--line); cursor: zoom-in; background: var(--panel-2); }
+.chip.sentence.snd { border-color: var(--accent); }
+.chip.sentence.dlg { border-style: dashed; }

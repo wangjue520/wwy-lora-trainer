@@ -273,12 +273,17 @@
           <span class="muted">|</span>
           <input type="text" id="ed-b-find" placeholder="查找" style="width:130px">
           <input type="text" id="ed-b-rep" placeholder="替换为" style="width:130px">
+          <label class="chk-row" title="查找内容按正则表达式处理"><input type="checkbox" id="ed-b-regex"><i></i><span>正则</span></label>
           <button class="btn btn-sm" data-op="find_replace">替换</button>
           <span class="muted">|</span>
           <button class="btn btn-sm" data-op="dedupe">去重</button>
           <button class="btn btn-sm" data-op="sort">按频率整理</button>
           <button class="btn btn-sm" data-op="trigger">设置触发词</button>
           <button class="btn btn-sm btn-danger" data-op="clear">清空</button>
+          <span class="muted">| 自然语言</span>
+          <button class="btn btn-sm" data-top="sent_remove" title="包含某些字的句子整句删掉（视频描述、编辑指令、长描述用）">按句删除</button>
+          <button class="btn btn-sm" data-top="text_prefix" title="在每条描述最前面加文字，例如触发词">开头加文字</button>
+          <button class="btn btn-sm" data-top="text_suffix" title="在每条描述最后加一句，例如 sound: silence">结尾加一句</button>
         </div>
         <div class="ed-wrap">
           <div class="ed-pane">
@@ -297,7 +302,7 @@
             <div class="ed-pane-b">
               <img class="ed-img" id="ed-img" alt="" hidden>
               <div style="padding:8px 10px 0" class="row">
-                <div class="seg" id="ed-view"><button data-v="chips" class="on">标签</button><button data-v="text">文本</button></div>
+                <div class="seg" id="ed-view"><button data-v="chips" class="on">标签</button><button data-v="sent">句子</button><button data-v="text">文本</button></div>
                 <label class="chk-row" title="D 站标签查中英字典；自然语言长句用本地模型或 API 翻译（只用来看，不改标签文件）"><input type="checkbox" id="ed-zh-on"><i></i><span>显示中文</span></label>
                 <span class="hint" id="ed-saved" style="margin:0 0 0 auto"></span>
               </div>
@@ -372,6 +377,10 @@
             </div>
             <div class="form-grid" style="margin-top:12px"><label>PyTorch CUDA 版本</label>
               <select id="st-torchv"><option value="cu126">CUDA 12.6（老驱动）</option><option value="cu128">CUDA 12.8（推荐，支持 50 系）</option><option value="cu130">CUDA 13.0（新驱动）</option></select></div>
+          </div>
+          <div class="card">
+            <div class="card-title">可选训练引擎<span class="card-title-hint">某些底模要用的引擎，各自装在 envs 文件夹里的独立环境，不影响主训练环境；用到时再装</span></div>
+            <table class="kv" id="st-extra"></table>
           </div>
           <div class="card">
             <div class="card-title">网络</div>

@@ -10,15 +10,33 @@ import sys
 from PIL import Image, ImageOps
 
 Image.MAX_IMAGE_PIXELS = None
+VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg")
+
+
+def video_frame(src):
+    """视频缩略图：取第 1 秒左右的一帧（片头常是黑屏）。"""
+    import av
+    with av.open(src) as c:
+        v = c.streams.video[0]
+        dur = float(c.duration / 1e6) if c.duration else 0
+        if dur > 2:
+            c.seek(int(min(1.0, dur / 3) * 1e6), any_frame=False, backward=True)
+        for fr in c.decode(v):
+            return fr.to_image()
+    raise RuntimeError("解码不出画面")
+
 
 for src, dst, size in json.load(open(sys.argv[1], encoding="utf-8")):
     try:
         if os.path.isfile(dst):
             print("OK " + dst, flush=True)
             continue
-        im = Image.open(src)
-        im.draft("RGB", (size * 2, size * 2))   # JPEG 直接按小尺寸解码，快很多
-        im = ImageOps.exif_transpose(im)
+        if src.lower().endswith(VIDEO_EXTS):
+            im = video_frame(src)
+        else:
+            im = Image.open(src)
+            im.draft("RGB", (size * 2, size * 2))   # JPEG 直接按小尺寸解码，快很多
+            im = ImageOps.exif_transpose(im)
         im.thumbnail((size, size), Image.LANCZOS)
         if im.mode not in ("RGB", "L"):
             bg = Image.new("RGB", im.size, (255, 255, 255))

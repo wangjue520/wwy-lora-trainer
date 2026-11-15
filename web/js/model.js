@@ -5,7 +5,10 @@
 
   const KIND_LABEL = { anima_dit: 'Anima 主模型', krea2_dit: 'Krea 2 主模型', qwen3_06b: 'Qwen3-0.6B', qwen3vl_4b: 'Qwen3-VL-4B',
     qwen_image_vae: 'Qwen-Image VAE', wan_vae: 'Wan / Qwen VAE', sdxl_checkpoint: 'SDXL 大模型', sdxl_vae: 'SDXL VAE', sd_vae: 'SD VAE',
-    moss_dit: 'MOSS-Image 主模型', qwen35_9b: 'Qwen3.5-9B', flux2_vae: 'FLUX.2 VAE' };
+    moss_dit: 'MOSS-Image 主模型', qwen35_9b: 'Qwen3.5-9B', flux2_vae: 'FLUX.2 VAE',
+    minimax_h3_dit: 'MiniMax H3 主模型', qwen3vl_32b: 'Qwen3-VL-32B', h3_video_vae: 'H3 视频 VAE', h3_audio_vae: 'H3 音频 VAE',
+    qwen_image_dit: 'Qwen-Image 主模型', qwen_image_dit_shard: 'Qwen-Image 分片', qwen25vl_7b: 'Qwen2.5-VL-7B', llm_shard: '文本编码器分片',
+    qwen_image_layered_vae: 'Qwen-Image-Layered VAE' };
 
   const P = App.pages.model = {
     init() {
@@ -39,7 +42,7 @@
       const cur = App.spec(), eng = $('#spec-engine'), list = cur ? App.state.specs.filter(x => x.family === cur.family) : [];
       eng.hidden = list.length < 2;
       if (list.length < 2) return;
-      eng.innerHTML = `<span>训练引擎</span><div class="seg">${list.map(x => `<button data-v="${esc(x.id)}" class="${x.id === cur.id ? 'on' : ''}">${esc(x.engine_label)}</button>`).join('')}</div>
+      eng.innerHTML = `<span>${esc(cur.switch_label || '训练引擎')}</span><div class="seg">${list.map(x => `<button data-v="${esc(x.id)}" class="${x.id === cur.id ? 'on' : ''}">${esc(x.engine_label)}</button>`).join('')}</div>
         <span class="muted">${esc(cur.engine_note || '')}</span>`;
       App.$$('button', eng).forEach(b => b.onclick = () => { if (b.dataset.v !== cur.id) App.setModelType(b.dataset.v, true); });
     },

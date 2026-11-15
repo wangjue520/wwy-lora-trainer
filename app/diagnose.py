@@ -16,7 +16,7 @@ import models
 import paths
 import scanner
 import settings
-from models.base import IMAGE_EXTS
+from models.base import IMAGE_EXTS, VIDEO_EXTS, media_exts, control_dir_for, control_pairs
 
 _MAGIC = {
     b"\x89PNG": "png", b"\xff\xd8\xff": "jpg", b"RIFF": "webp", b"BM": "bmp",
@@ -43,8 +43,22 @@ def fix(*args, danger=False, **data):
 
 
 # ======================= 开训前体检 =======================
-def check_dataset(dataset_dir, caption_ext=".txt"):
-    """返回 (issues, stats)。"""
+def _video_ok(p):
+    """视频文件头像不像视频（不解码，只排除空文件 / 下载了一半 / 改了扩展名的图片）。"""
+    try:
+        if os.path.getsize(p) < 1024:
+            return False
+        with open(p, "rb") as f:
+            head = f.read(64)
+        return (b"ftyp" in head[:16] or head.startswith(bytes.fromhex("1a45dfa3")) or head.startswith(b"RIFF")
+                or head.startswith(b"FLV") or head[:4] in (bytes.fromhex("000001ba"), bytes.fromhex("000001b3"))
+                or head.startswith(bytes.fromhex("3026b275")))
+    except OSError:
+        return False
+
+
+def check_dataset(dataset_dir, caption_ext=".txt", media="image"):
+    """返回 (issues, stats)。media：image / video / both（训练集里哪些文件算训练样本）。"""
     issues = []
     if not dataset_dir:
         return [{"level": "error", "code": "no_dataset", "title": "没有设置训练集位置",
@@ -52,6 +66,7 @@ def check_dataset(dataset_dir, caption_ext=".txt"):
     if not os.path.isdir(dataset_dir):
         return [{"level": "error", "code": "no_dataset", "title": "训练集文件夹不存在",
                  "reason": f"找不到 {dataset_dir}，可能被移动或删除了。", "fixes": []}], {}
+    exts = media_exts(media)
     imgs, empty_caps, missing_caps, bad_imgs, orphan_caps = [], [], [], [], []
     for root, dirs, files in os.walk(dataset_dir):
         dirs[:] = [d for d in dirs if not d.startswith(("_", "."))]
@@ -59,9 +74,9 @@ def check_dataset(dataset_dir, caption_ext=".txt"):
         for fn in files:
             p = os.path.join(root, fn)
             low = fn.lower()
-            if low.endswith(IMAGE_EXTS):
+            if low.endswith(exts):
                 imgs.append(p)
-                if not _image_ok(p):
+                if not (_video_ok(p) if low.endswith(VIDEO_EXTS) else _image_ok(p)):
                     bad_imgs.append(p)
                     continue
                 cap = os.path.splitext(fn)[0] + caption_ext
@@ -76,13 +91,15 @@ def check_dataset(dataset_dir, caption_ext=".txt"):
                         empty_caps.append(cp)
             elif low.endswith(caption_ext):
                 stem = os.path.splitext(fn)[0]
-                if not any((stem + e) in names or (stem + e.upper()) in names for e in IMAGE_EXTS):
+                if not any((stem + e) in names or (stem + e.upper()) in names for e in exts):
                     if os.path.getsize(p) == 0:
                         orphan_caps.append(p)
-    stats = {"images": len(imgs), "empty_caps": len(empty_caps), "missing_caps": len(missing_caps), "bad_imgs": len(bad_imgs)}
+    stats = {"images": len(imgs), "videos": sum(1 for x in imgs if x.lower().endswith(VIDEO_EXTS)),
+             "empty_caps": len(empty_caps), "missing_caps": len(missing_caps), "bad_imgs": len(bad_imgs)}
     if not imgs:
-        issues.append({"level": "error", "code": "empty_dataset", "title": "训练集里没有图片",
-                       "reason": f"{dataset_dir} 里没有找到 png / jpg / webp / bmp 图片。", "fixes": []})
+        what = {"video": ("视频", "mp4 / mov / webm / mkv 视频"), "both": ("图片或视频", "图片或视频")}.get(media, ("图片", "png / jpg / webp / bmp 图片"))
+        issues.append({"level": "error", "code": "empty_dataset", "title": f"训练集里没有{what[0]}",
+                       "reason": f"{dataset_dir} 里没有找到 {what[1]}。", "fixes": []})
         return issues, stats
     if empty_caps or bad_imgs or orphan_caps:
         files = [{"path": x, "what": "空标签文件"} for x in empty_caps] + \
@@ -114,6 +131,25 @@ def check_dataset(dataset_dir, caption_ext=".txt"):
     return issues, stats
 
 
+def check_control(p):
+    """编辑模型：目标图和原图要能按文件名配上对。"""
+    cd = control_dir_for(p)
+    if not cd or not os.path.isdir(cd):
+        return [{"level": "error", "code": "no_control", "title": "没有原图文件夹",
+                 "reason": "编辑模型要用「原图 → 目标图」成对训练。请在「高级参数」填「原图文件夹」，或在训练集里建「_原图」子文件夹，"
+                           "放和目标图同名的原图。", "fixes": []}]
+    r = control_pairs(p.get("dataset_dir"), cd)
+    out = []
+    if not r["pairs"]:
+        return [{"level": "error", "code": "no_pairs", "title": "目标图和原图一对都配不上",
+                 "reason": f"{cd} 里没有和训练集图片同名的原图（扩展名可以不同，多张原图用 名字_0、名字_1）。", "fixes": []}]
+    if r["missing"]:
+        out.append({"level": "warn", "code": "missing_control", "title": f"{len(r['missing'])} 张目标图没有原图",
+                    "reason": "这些图没法当编辑样本，训练引擎会报错或跳过。建议补上原图或把它们移出训练集。",
+                    "fixes": [fix("ignore", "忽略，继续训练", "按现状训练。")], "files": r["missing"][:50]})
+    return out
+
+
 def preflight(task):
     spec = models.get(task.get("model_type"))
     issues = []
@@ -125,8 +161,10 @@ def preflight(task):
     if spec is None:
         return [{"level": "error", "code": "bad_model_type", "title": "未知的底模类型", "reason": str(task.get("model_type")), "fixes": []}]
     p = task.get("params") or {}
-    ds_issues, _ = check_dataset(p.get("dataset_dir"), p.get("caption_extension") or ".txt")
+    ds_issues, _ = check_dataset(p.get("dataset_dir"), p.get("caption_extension") or ".txt", spec.media)
     issues += ds_issues
+    if spec.control:
+        issues += check_control(p)
     m = task.get("models") or {}
     for s in spec.slots:
         path = m.get(s.key)
@@ -354,7 +392,7 @@ def _fixes_for(kind, m, task, spec, p, tail):
                                    slot=s.key, **d))
         return res
     if kind == "bad_image":
-        issues, _ = check_dataset(p.get("dataset_dir"), p.get("caption_extension") or ".txt")
+        issues, _ = check_dataset(p.get("dataset_dir"), p.get("caption_extension") or ".txt", spec.media if spec else "image")
         for it in issues:
             if it["code"] == "dirty_dataset":
                 return [f for f in it["fixes"] if f["id"] == "clean_dataset"]

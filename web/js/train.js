@@ -202,7 +202,7 @@
       if (!spec) { el.innerHTML = `<div data-go="model"><div class="k">MODEL</div><div class="v bad">未选择底模</div><div class="s">先到「模型设置」选择 Anima 或 Krea 2</div></div>`; P.bindSummary(); return; }
       const c = App.cur(), p = App.params();
       const missing = spec.slots.filter(s => s.required && !c.models[s.key]).map(s => s.label);
-      try { estimate = (await api('dataset.stats', { params: p })).estimate; } catch (e) { estimate = null; }
+      try { estimate = (await api('dataset.stats', { params: p, model_type: App.draft.model_type })).estimate; } catch (e) { estimate = null; }
       const lr = Number(p.learning_rate);
       const cell = (go, k, v, s, bad) => `<div data-go="${go}"><div class="k">${k}</div><div class="v ${bad ? 'bad' : ''}" title="${esc(v)}">${esc(v)}</div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`;
       el.innerHTML =

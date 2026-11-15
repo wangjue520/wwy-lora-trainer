@@ -307,7 +307,8 @@ def list_models(force=False):
                     cache[key] = c
                 res.append({"path": p, "name": fn_show, "size": st.st_size, "source": label,
                             "kind": c["kind"], "quant": c.get("quant", False), "qtype": c.get("qtype", ""), "vpred": c.get("vpred", False),
-                            "error": c.get("error")})
+                            "error": c.get("error"), "qwen_version": c.get("qwen_version", ""), "h3_task": c.get("h3_task", ""),
+                            "pruned": c.get("pruned", False)})
     _write_json(CACHE_FILE, cache)
     return res
 

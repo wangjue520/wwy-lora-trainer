@@ -428,6 +428,53 @@ class VLM:
     def __call__(self, img, tags=None):
         return self.batch([self.prep(img)], [tags])[0]
 
+    def _generate(self, inputs, max_tokens=None):
+        torch = self.torch
+        cfg = self.cfg
+        if "pixel_values" in inputs:
+            inputs["pixel_values"] = inputs["pixel_values"].to(torch.bfloat16)
+        if "pixel_values_videos" in inputs:
+            inputs["pixel_values_videos"] = inputs["pixel_values_videos"].to(torch.bfloat16)
+        try:
+            with torch.no_grad():
+                out = self.model.generate(**inputs, max_new_tokens=int(max_tokens or cfg.get("max_tokens") or 512),
+                                          do_sample=float(cfg.get("temperature") or 0) > 0,
+                                          temperature=float(cfg.get("temperature") or 0.6) or None, top_p=0.9,
+                                          repetition_penalty=1.05, eos_token_id=self.eos, pad_token_id=self.pad)
+            res = self.proc.batch_decode(out[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        finally:
+            del inputs
+            out = None
+            torch.cuda.empty_cache()
+        return [(r.split("</think>", 1)[1] if "</think>" in r else r).strip() for r in res]
+
+    def multi(self, imgs, prompt):
+        """一次看几张图（编辑配对：原图…, 结果图）。"""
+        msgs = [{"role": "system", "content": [{"type": "text", "text": "You are a helpful assistant that writes image editing instructions."}]},
+                {"role": "user", "content": [{"type": "image"} for _ in imgs] + [{"type": "text", "text": prompt}]}]
+        text = self.proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        inputs = self.proc(text=[text], images=[self.prep(i) for i in imgs], return_tensors="pt", padding=True).to(self.model.device)
+        return self._generate(inputs, 256 if len(prompt) < 600 else None)[0]
+
+    def video(self, fr, fps, prompt):
+        """看一段视频（抽好的帧）。Qwen3-VL 用原生视频输入（带时间戳）；不支持的模型退回成「几张连续的图」。"""
+        sysmsg = {"role": "system", "content": [{"type": "text", "text": "You are a helpful video captioner."}]}
+        try:
+            msgs = [sysmsg, {"role": "user", "content": [{"type": "video"}, {"type": "text", "text": prompt}]}]
+            text = self.proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            meta = {"fps": fps, "total_num_frames": len(fr), "frames_indices": list(range(len(fr))), "duration": len(fr) / fps}
+            inputs = self.proc(text=[text], videos=[fr], video_metadata=[meta], do_sample_frames=False, return_tensors="pt",
+                               padding=True).to(self.model.device)
+        except Exception as e:  # noqa: BLE001
+            log(f"（这个模型不支持视频输入，改成按连续图片看：{e}）")
+            step = max(1, len(fr) // 8)
+            fr = fr[::step][:8]
+            head = f"These {len(fr)} images are frames sampled in order from one video clip. "
+            msgs = [sysmsg, {"role": "user", "content": [{"type": "image"} for _ in fr] + [{"type": "text", "text": head + prompt}]}]
+            text = self.proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            inputs = self.proc(text=[text], images=fr, return_tensors="pt", padding=True).to(self.model.device)
+        return self._generate(inputs)[0]
+
 
 def pick_batch(cfg):
     """一次生成几张：设置了就用设置的（LORA_TAG_BATCH 环境变量优先，测试用），否则按模型加载后剩的显存估，最多 8 张。
@@ -446,6 +493,9 @@ def pick_batch(cfg):
 def main():
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
     apply_vram_limit()
+    target = cfg.get("target") or "image"
+    if target in ("video", "pair"):
+        return main_media(cfg, target)
     from PIL import Image
     files = cfg["files"]
     mode = cfg["mode"]          # wd14 / vlm / hybrid
@@ -547,6 +597,88 @@ def main():
                 pend = []
     if vlm:
         run(pend)
+    emit(stage="done", done=st["done"], n=n)
+
+
+def main_media(cfg, target):
+    """视频反推 / 编辑配对反推：一个一个处理（每条输入不一样大，不成批）。"""
+    import media_caption as mc
+    files = cfg["files"]
+    out = cfg.get("out") or {}
+    ext = out.get("ext") or ".txt"
+    models_dir = cfg["models_dir"]
+    mode = cfg["mode"]
+    vcfg = dict(cfg.get("vlm") or {}, launcher_vlm=cfg.get("launcher_vlm"))
+    vcfg["batch"] = 1
+    mcfg = cfg.get("media") or {}
+    n = len(files)
+    st = {"count": 0, "worked": 0, "done": 0, "t0": time.time()}
+
+    def report(f, **kw):
+        st["count"] += 1
+        if not kw.get("skipped"):
+            st["worked"] += 1
+        el = time.time() - st["t0"]
+        emit(i=st["count"], n=n, file=f, eta=el / max(1, st["worked"]) * (n - st["count"]), **kw)
+
+    todo = []
+    for f in files:
+        existing = cu.read_caption(f, ext)
+        if out.get("existing") == "skip" and (existing or "").strip():
+            report(f, skipped=True)
+        else:
+            todo.append((f, existing))
+    if not todo:
+        emit(stage="done", done=0, n=n)
+        return
+
+    # 编辑配对：统一指令不用跑模型
+    if target == "pair" and mode == "fixed":
+        text = (mcfg.get("fixed_text") or "").strip()
+        for f, existing in todo:
+            final = cu.compose(existing if out.get("existing") == "append" else None, None, text, out)
+            cu.write_caption(f, final, ext)
+            st["done"] += 1
+            report(f, caption=final)
+        emit(stage="done", done=st["done"], n=n)
+        return
+
+    whisper = None
+    if target == "video" and mcfg.get("dialogue"):
+        emit(stage="load", text="加载对白转写模型（faster-whisper）…")
+        whisper = mc.Whisper(mcfg, models_dir, fetch)
+    omni = mc.Omni(dict(mcfg, quant=vcfg.get("quant")), models_dir, fetch, emit, log) if mode == "omni" else None
+    vlm = VLM(vcfg, models_dir) if mode == "vlm" else None
+    prompt = cfg.get("prompt") or ""
+    for f, existing in todo:
+        try:
+            if target == "pair":
+                ctl = cfg.get("pairs", {}).get(f) or []
+                if not ctl:
+                    raise RuntimeError("找不到原图")
+                from PIL import Image
+                imgs = [Image.open(x).convert("RGB") for x in ctl] + [Image.open(f).convert("RGB")]
+                text = vlm.multi(imgs, prompt)
+            else:
+                dlg = ""
+                if whisper:
+                    dlg = cu.h3_dialogue(whisper(mc.audio(f)))
+                if omni:
+                    text = omni(f, prompt, int(vcfg.get("max_tokens") or 512))
+                else:
+                    fr, fps, _ = mc.frames(f, fps=float(mcfg.get("video_fps") or 2.0), max_frames=int(mcfg.get("max_frames") or 24))
+                    text = vlm.video(fr, fps, prompt)
+                text = cu.clean_text(text)
+                if dlg:
+                    text = (text + " " + dlg).strip()
+            final = cu.compose(existing, None, text, out)
+            if final is not None:
+                cu.write_caption(f, final, ext)
+            st["done"] += 1
+            report(f, caption=final)
+        except Exception as e:  # noqa: BLE001
+            log(f"[失败] {f}：{e}")
+            report(f, error=str(e))
     emit(stage="done", done=st["done"], n=n)
 
 
