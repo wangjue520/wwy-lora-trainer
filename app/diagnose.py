@@ -160,6 +160,14 @@ def preflight(task):
         return issues
     if spec is None:
         return [{"level": "error", "code": "bad_model_type", "title": "未知的底模类型", "reason": str(task.get("model_type")), "fixes": []}]
+    ee = getattr(spec, "extra_engine", "")
+    if ee:
+        import extra_engines
+        if not extra_engines.installed(ee):
+            e = extra_engines.EXTRA[ee]
+            issues.append({"level": "error", "code": "no_extra_engine", "title": f"{spec.label} 要用 {e['label']}，还没安装",
+                           "reason": f"{e['label']} 装在独立环境里（约 {e['size_gb']} GB），不影响主训练环境。",
+                           "fixes": [fix("install_extra", f"安装 {e['label']}", "下载引擎代码、建独立环境、装依赖，装完自动继续训练。", engine=ee)]})
     p = task.get("params") or {}
     ds_issues, _ = check_dataset(p.get("dataset_dir"), p.get("caption_extension") or ".txt", spec.media)
     issues += ds_issues

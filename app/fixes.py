@@ -154,6 +154,13 @@ def apply(tid, fid, data=None):
         job = jobs.start("env", "安装训练环境" if fid == "install_env" else "修复训练环境", envsetup.install,
                          repair=fid == "repair_env", on_done=after)
         return {"ok": True, "message": "开始安装，完成后自动继续", "job": job.id}
+    if fid == "install_extra":   # 可选训练引擎（DiffSynth-Studio / AI Toolkit）
+        import extra_engines
+        if jobs.find_running("env"):
+            return {"ok": False, "message": "已经有安装任务在进行"}
+        name = data.get("engine")
+        job = jobs.start("env", "安装 " + extra_engines.EXTRA[name]["label"], extra_engines.install, name, on_done=after)
+        return {"ok": True, "message": "开始安装，完成后自动继续", "job": job.id}
     if fid == "update_engine":
         job = jobs.start("env", "同步训练引擎和环境", envsetup.sync, on_done=after)
         return {"ok": True, "message": "开始同步训练引擎和环境，完成后自动继续", "job": job.id}
