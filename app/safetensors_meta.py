@@ -7,7 +7,7 @@ import os
 import re
 import struct
 
-VERSION = 8   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
+VERSION = 9   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
 QUANT_DTYPES = {"I8", "U8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "I4", "U4"}
 _PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
@@ -153,6 +153,11 @@ def classify(path):
         info["kind"] = "h3_audio_vae"
         return info
 
+    # Z-Image（通义 6B 单流 DiT）：有 noise_refiner / context_refiner 两组精炼块和 cap_embedder
+    if any(k.startswith("noise_refiner.") for k in keys) and any(k.startswith("context_refiner.") for k in keys):
+        info["kind"] = "zimage_dit"
+        return info
+
     # Qwen-Image-2.1（32 块单流 DiT，MLP 带 gate_layer）：官方 diffusers 分 2 片，训练时填第 1 片
     if any(re.match(r"transformer_blocks\.\d+\.img_mlp\.gate_layer\.", k) for k in list(keys)[:600]):
         shard = re.search(r"-0000([2-9])-of-\d{5}\.safetensors$", os.path.basename(path))
@@ -237,7 +242,7 @@ def classify(path):
 # ---------------- LoRA 文件：继续训练前看清它是给哪个底模的、dim / alpha 多少 ----------------
 _LORA_BASE_META = [   # (元数据里出现的字样, 底模 family；! 开头是本训练器不支持的底模)
     ("minimax_h3_image", "minimax_h3_img"), ("qwen_image_21", "qwen_image21"), ("qwen-image-2.1", "qwen_image21"),
-    ("minimax", "minimax_h3"), ("qwen_image_edit", "qwen_image_edit"), ("qwen-image-edit", "qwen_image_edit"),
+    ("minimax", "minimax_h3"), ("zimage", "zimage"), ("z_image", "zimage"), ("z-image", "zimage"), ("qwen_image_edit", "qwen_image_edit"), ("qwen-image-edit", "qwen_image_edit"),
     ("qwen_image", "qwen_image"), ("qwen-image", "qwen_image"),
     ("anima", "anima"), ("krea", "krea2"), ("moss", "moss"), ("stable-diffusion-xl", "sdxl"), ("sdxl", "sdxl"),
     ("stable-diffusion-v1", "!SD 1.5"), ("sd_v1", "!SD 1.5"), ("flux", "!FLUX"),
@@ -249,6 +254,7 @@ _LORA_BASE_KEYS = [   # 没有元数据时按层名判断（sd-scripts / musubi-
     (r"lora_unet_layers_\d+_proj_", "moss"),
     (r"blocks[._]\d+[._]attn[._]w[qkv]", "krea2"),
     (r"blocks[._]\d+[._](attn[._]qkv[._]proj|mlp[._]fc[12])", "minimax_h3"),
+    (r"(noise|context)[._]refiner[._]\d+|layers[._]\d+[._]attention[._]to[._][qkv]", "zimage"),
     (r"transformer[._]blocks[._]\d+[._]img[._]mlp[._]gate[._]layer", "qwen_image21"),
     (r"transformer[._]blocks[._]\d+[._](img[._]mod|img[._]mlp|attn[._]add[._]q[._]proj|attn[._]to[._]add[._]out)", "qwen_image"),
 ]

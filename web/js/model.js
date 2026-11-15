@@ -9,7 +9,7 @@
     minimax_h3_dit: 'MiniMax H3 主模型', qwen3vl_32b: 'Qwen3-VL-32B', h3_video_vae: 'H3 视频 VAE', h3_audio_vae: 'H3 音频 VAE',
     qwen_image_dit: 'Qwen-Image 主模型', qwen_image_dit_shard: 'Qwen-Image 分片', qwen25vl_7b: 'Qwen2.5-VL-7B', llm_shard: '文本编码器分片',
     qwen_image_layered_vae: 'Qwen-Image-Layered VAE', qwen_image21_dit: 'Qwen-Image-2.1 主模型', qwen_image21_vae: 'Qwen-Image-2.1 VAE',
-    qwen3vl_8b: 'Qwen3-VL-8B', minimax_h3_image_dit: 'H3-Image 主模型', minimax_h3_image_vae: 'H3-Image VAE' };
+    qwen3vl_8b: 'Qwen3-VL-8B', minimax_h3_image_dit: 'H3-Image 主模型', minimax_h3_image_vae: 'H3-Image VAE', zimage_dit: 'Z-Image 主模型' };
 
   const P = App.pages.model = {
     init() {

@@ -1554,7 +1554,7 @@ _FAMILIES = [   # (正则, 底模 id；!开头 = 这个训练器不支持的底�
     (r"\bwan[-_]?2|\bwan\d|wan_video|\bwan\b", "!Wan"),
     (r"lumina", "!Lumina"),
     (r"hidream", "!HiDream"),
-    (r"z[-_]?image", "!Z-Image"),
+    (r"z[-_]?image", "zimage"),
     (r"pixart", "!PixArt"),
     (r"sdxl|stable[-_ ]?diffusion[-_ ]?xl|\bxl\b|[-_]xl|xl[-_]|illustrious|noob|pony|animagine|stable_cascade", "sdxl"),
     (r"^sd2$|sd[-_]?v?2|stable[-_ ]?diffusion[-_ ]?v?2", "!SD 2.x"),

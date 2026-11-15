@@ -3,7 +3,7 @@
 > **Linux / 云主机**：`./install.sh` 装环境，`./start.sh` 启动，详见 [README-Linux.md](README-Linux.md)。
 > Windows 照旧双击 `启动LoRA训练器.bat`。
 
-和 WWY 启动器同一套操作逻辑和界面风格的 LoRA 训练器。目前支持 **Anima**、**Krea 2**、**SDXL**（Illustrious / NoobAI / Pony 等）、**MOSS-Image**、**MiniMax H3**（视频 + 单帧图像）、**MiniMax H3 Image**、**Qwen-Image**（千问生图）、**Qwen-Image-Edit**（千问编辑）和 **Qwen-Image-2.1**，训练引擎是 kohya-ss 的官方实现（MOSS-Image 还可以切换到专用引擎；Qwen-Image-2.1 用可选引擎 DiffSynth-Studio）：
+和 WWY 启动器同一套操作逻辑和界面风格的 LoRA 训练器。目前支持 **Anima**、**Krea 2**、**SDXL**（Illustrious / NoobAI / Pony 等）、**MOSS-Image**、**MiniMax H3**（视频 + 单帧图像）、**MiniMax H3 Image**、**Qwen-Image**（千问生图）、**Qwen-Image-Edit**（千问编辑）、**Qwen-Image-2.1** 和 **Z-Image**，训练引擎是 kohya-ss 的官方实现（MOSS-Image 还可以切换到专用引擎；Qwen-Image-2.1 用可选引擎 DiffSynth-Studio）：
 
 | 底模 | 引擎 | 训练脚本 |
 |---|---|---|
@@ -16,6 +16,7 @@
 | MiniMax H3 · 图像 LoRA（同上，卡片下切换「训练类型」） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | 同上 + `--one_frame --video_only`（单帧模式，练出的 LoRA 出图、出视频都能用） |
 | Qwen-Image（20B MMDiT + Qwen2.5-VL-7B；原版 / 2512，单文件或官方 diffusers 分片） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | `qwen_image_cache_latents.py` → `qwen_image_cache_text_encoder_outputs.py` → `qwen_image_train_network.py` |
 | Qwen-Image-Edit（Edit / 2509 / 2511，自动判断版本） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | 同上 + `--model_version edit-2511` 等；训练集 = 目标图 + 同名编辑指令，原图放「原图文件夹」或训练集里的 `_原图` 子文件夹 |
+| Z-Image（通义 6B 单流 DiT + Qwen3-4B + FLUX VAE；推荐 Base 版） | [musubi-tuner](https://github.com/kohya-ss/musubi-tuner) | `zimage_cache_latents.py` → `zimage_cache_text_encoder_outputs.py` → `zimage_train_network.py` + `networks.lora_zimage` |
 | MiniMax H3 Image（MiniMax 单独发布的 H3 图像模型：去掉音频流、6 步蒸馏；文生图 / 参考图编辑） | [AI Toolkit](https://github.com/ostris/ai-toolkit)（可选引擎，独立环境 `envs/ai-toolkit`） | `run.py` + `arch: minimax_h3_image`，训练时挂 ostris 的训练适配器（只在训练时生效）；训练器包一层显示进度、画 loss 曲线 |
 | Qwen-Image-2.1（7B 单流 DiT + Qwen3-VL-8B + RGBA VAE；生图和编辑同一个模型） | [DiffSynth-Studio](https://github.com/modelscope/DiffSynth-Studio)（可选引擎，独立环境 `envs/diffsynth`） | `examples/qwen_image_21/model_training/train.py`（训练器包一层显示进度、画 loss 曲线） |
 

@@ -1,0 +1,187 @@
+# -*- coding: utf-8 -*-
+"""Z-Image（通义 6B 单流 DiT + Qwen3-4B + FLUX VAE）—— kohya-ss musubi-tuner。
+
+官方建议在 Base 上训练（2026-01 发布）。Turbo 是蒸馏版，直接练效果差：要练 Turbo 用 ostris 的 De-Turbo 模型，
+或者在「先合并进底模的 LoRA」里填 ostris 的 Turbo 训练适配器。"""
+import json
+import os
+import re
+
+import paths
+from .base import ModelSpec, Slot, F, dataset_subsets, q, split_args, write_atomic
+from .common import common_fields, insert_after, override, drop, common_args, common_network_args, optimizer_name, SCHEDULERS, \
+    scheduler_name, resolution_wh
+from .krea2 import OPTIMIZERS
+
+MUSUBI_SRC = os.path.join(paths.MUSUBI, "src", "musubi_tuner")
+CF = "Comfy-Org/z_image"
+MAX_SWAP = 28
+
+
+class ZImage(ModelSpec):
+    id = "zimage"
+    label = "Z-Image"
+    subtitle = "通义 6B · Qwen3-4B 文本编码器 · 写实 / 中英文字 · musubi-tuner"
+    engine = "musubi-tuner"
+    caption_style = "natural"
+    slots = [
+        Slot("dit", "主模型（Z-Image Base）", ["zimage_dit"],
+             help="推荐 Base 版（z_image_bf16）。Turbo 是 8 步蒸馏版，直接练效果差；要练 Turbo 请用 ostris 的 De-Turbo 模型。",
+             downloads=[{"label": "Z-Image Base bf16", "repo": CF, "file": "split_files/diffusion_models/z_image_bf16.safetensors", "size_gb": 12.31}]),
+        Slot("te", "文本编码器（Qwen3-4B）", ["qwen3_4b"],
+             help="bf16 单文件（qwen_3_4b.safetensors）。fp8 / fp4 mixed 版不能用（显存不够在高级参数里开「文本编码器 fp8」）。",
+             downloads=[{"label": "Qwen3-4B bf16", "repo": CF, "file": "split_files/text_encoders/qwen_3_4b.safetensors", "size_gb": 8.04}]),
+        Slot("vae", "VAE（FLUX ae）", ["flux_vae"],
+             downloads=[{"label": "FLUX VAE（ae）", "repo": CF, "file": "split_files/vae/ae.safetensors", "size_gb": 0.34}]),
+    ]
+    sample_defaults = {"prompt": "A young woman with long black hair standing on a city street at dusk, soft natural light, photorealistic.",
+                       "negative": "low quality, blurry, distorted, deformed, bad anatomy, watermark", "width": 1024, "height": 1024,
+                       "steps": 30, "cfg": 4.0, "seed": 42}
+
+    def accept(self, slot, item):
+        return item["kind"] in slot.kinds and not item.get("quant")
+
+    def score(self, slot_key, item):
+        n = item["name"].lower()
+        s = 0
+        if slot_key == "dit":
+            s += -100 if "turbo" in n and "de_turbo" not in n and "deturbo" not in n else 20
+        return s
+
+    def is_official(self, name):
+        return name.startswith("z_image")
+
+    def base_label(self, task):
+        return "Z-Image"
+
+    def params(self):
+        f = common_fields({"output_name": "mylora_zimage_v1", "learning_rate": 1e-4, "network_dim": 32, "network_alpha": 32,
+                           "batch_size": 1, "epochs": 10, "repeats": 5, "timestep_sampling": "shift", "discrete_flow_shift": 2.0,
+                           "lr_scheduler": "constant", "lr_warmup_steps": 0, "num_workers": 2, "export_comfy": True},
+                          optimizers=OPTIMIZERS, schedulers=SCHEDULERS[:-1] + [["rex", "rex · REX 衰减"], SCHEDULERS[-1]],
+                          timesteps=[["shift", "shift（固定 shift，推荐 2.0）"], ["sigmoid", "sigmoid"], ["uniform", "uniform"], ["logsnr", "logsnr"]])
+        override(f, "discrete_flow_shift", help="官方没给推荐值，musubi 建议从 2.0 开始调。")
+        override(f, "blocks_to_swap", max=MAX_SWAP, help=f"最多 {MAX_SWAP}。")
+        override(f, "attn_mode", options=[["sdpa", "torch SDPA（默认）"], ["flash_attn", "flash-attn"], ["xformers", "xformers"]], default="sdpa")
+        f = drop(f, "cache_latents_to_disk")
+        return insert_after(f, "blocks_to_swap", [
+            F("quant", "主模型量化", "select", "auto", "adv", "显存 / 速度",
+              options=[["auto", "自动（24 GB 以下用 fp8）"], ["none", "不量化 bf16"], ["fp8", "fp8 scaled"]]),
+            F("fp8_llm", "文本编码器 fp8", "bool", False, "adv", "显存 / 速度", help="缓存文本编码时 Qwen3-4B 用 fp8，12 GB 以下显卡打开。"),
+            F("gc_cpu_offload", "梯度检查点卸载到内存", "bool", False, "adv", "显存 / 速度"),
+        ])
+
+    def vram_presets(self):
+        return [
+            {"id": "12g", "label": "12 GB", "min_gb": 11.5, "note": "fp8 + 块交换 16 + 文本编码器 fp8",
+             "values": {"quant": "fp8", "blocks_to_swap": 16, "fp8_llm": True, "resolution": 1024, "gradient_checkpointing": True, "gc_cpu_offload": True}},
+            {"id": "16g", "label": "16 GB", "min_gb": 15.5, "note": "fp8，不交换",
+             "values": {"quant": "fp8", "blocks_to_swap": 0, "fp8_llm": False, "resolution": 1024, "gradient_checkpointing": True}},
+            {"id": "24g", "label": "24 GB", "min_gb": 23, "note": "bf16 不量化",
+             "values": {"quant": "none", "blocks_to_swap": 0, "resolution": 1024, "batch_size": 1, "gradient_checkpointing": True}},
+        ]
+
+    def build_steps(self, task, task_dir):
+        import gpu as gpu_mod
+        p = dict(self.defaults())
+        p.update(task.get("params") or {})
+        m = task.get("models") or {}
+        out_dir = task["output_dir"]
+        rw, rh = resolution_wh(p)
+        cache_dir = os.path.join(task_dir, "cache")
+        subsets = dataset_subsets(p.get("dataset_dir"), p.get("repeats") or 1, p.get("use_folder_repeats", True))
+        lines = ["[general]", f"resolution = [{rw}, {rh}]", f"caption_extension = {q(p.get('caption_extension') or '.txt')}",
+                 f"batch_size = {int(p.get('batch_size') or 1)}", f"enable_bucket = {str(bool(p.get('enable_bucket', True))).lower()}",
+                 f"bucket_no_upscale = {str(bool(p.get('bucket_no_upscale', True))).lower()}"]
+        for i, s in enumerate(subsets):
+            lines += ["", "[[datasets]]", f"image_directory = {q(s['dir'])}", f"cache_directory = {q(os.path.join(cache_dir, str(i)))}",
+                      f"num_repeats = {s['repeats']}"]
+        ds = os.path.join(task_dir, "dataset.toml")
+        with open(ds, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        tc = [os.path.join(MUSUBI_SRC, "zimage_cache_text_encoder_outputs.py"), "--dataset_config", ds, "--text_encoder", m.get("te", ""),
+              "--batch_size", "4"]
+        if p.get("fp8_llm"):
+            tc.append("--fp8_llm")
+        steps = [{"name": "缓存潜变量", "kind": "cache", "cwd": paths.MUSUBI,
+                  "cmd": [os.path.join(MUSUBI_SRC, "zimage_cache_latents.py"), "--dataset_config", ds, "--vae", m.get("vae", "")]},
+                 {"name": "缓存文本编码", "kind": "cache", "cwd": paths.MUSUBI, "cmd": tc}]
+        quant = p.get("quant") or "auto"
+        if quant == "auto":
+            quant = "none" if ((gpu_mod.info() or {}).get("total_gb") or 24) >= 23 else "fp8"
+        attn = p.get("attn_mode") or "sdpa"
+        a = [os.path.join(MUSUBI_SRC, "zimage_train_network.py"), "--dit", m.get("dit", ""), "--vae", m.get("vae", ""),
+             "--text_encoder", m.get("te", ""), "--dataset_config", ds, "--" + ("sdpa" if attn in ("torch", "sdpa") else attn),
+             "--mixed_precision", p.get("mixed_precision") or "bf16", "--save_precision", p.get("save_precision") or "bf16",
+             "--timestep_sampling", p.get("timestep_sampling") or "shift", "--discrete_flow_shift", str(p.get("discrete_flow_shift") or 2.0),
+             "--sigmoid_scale", str(p.get("sigmoid_scale") or 1.0),
+             "--optimizer_type", optimizer_name(p), "--learning_rate", str(p.get("learning_rate")), "--lr_scheduler", scheduler_name(p),
+             "--max_grad_norm", str(p.get("max_grad_norm") if p.get("max_grad_norm") is not None else 1.0),
+             "--max_data_loader_n_workers", str(int(p.get("num_workers") or 0)), "--network_module", "networks.lora_zimage",
+             "--network_dim", str(int(p.get("network_dim") or 32)), "--network_alpha", str(p.get("network_alpha") or 32),
+             "--seed", str(int(p.get("seed") or 42)), "--gradient_accumulation_steps", str(int(p.get("grad_accum") or 1)),
+             "--output_dir", out_dir, "--output_name", p.get("output_name") or "lora"]
+        if (p.get("weighting_scheme") or "none") == "none":
+            a += ["--weighting_scheme", "none"]
+        if attn == "xformers" and "--split_attn" not in a:
+            a.append("--split_attn")
+        if int(p.get("num_workers") or 0) > 0:
+            a.append("--persistent_data_loader_workers")
+        if quant == "fp8":
+            a += ["--fp8_base", "--fp8_scaled"]
+        if p.get("fp8_llm"):
+            a.append("--fp8_llm")
+        if p.get("gradient_checkpointing"):
+            a.append("--gradient_checkpointing")
+            if p.get("gc_cpu_offload"):
+                a.append("--gradient_checkpointing_cpu_offload")
+        if int(p.get("blocks_to_swap") or 0) > 0:
+            a += ["--blocks_to_swap", str(min(int(p["blocks_to_swap"]), MAX_SWAP))]
+        a += common_args(p, task_dir)
+        if (p.get("optimizer_args") or "").strip():
+            a += ["--optimizer_args"] + split_args(p["optimizer_args"])
+        net_args = common_network_args(p)
+        if net_args:
+            a += ["--network_args"] + net_args
+        if p.get("network_weights"):
+            a += ["--network_weights", p["network_weights"]]
+        if p.get("steps_mode") == "steps":
+            a += ["--max_train_steps", str(int(p.get("max_train_steps") or 1000))]
+        else:
+            a += ["--max_train_epochs", str(int(p.get("epochs") or 1))]
+        if int(p.get("save_every_n_epochs") or 0) > 0:
+            a += ["--save_every_n_epochs", str(int(p["save_every_n_epochs"]))]
+            if int(p.get("save_last_n") or 0) > 0:
+                a += ["--save_last_n_epochs", str(int(p["save_last_n"]))]
+        if p.get("save_state"):
+            a.append("--save_state")
+        f = self.write_sample_prompts(task, task_dir)
+        if f:
+            a += ["--sample_prompts", f] + self.sample_interval_args(task)
+            if (task.get("sample") or {}).get("at_first"):
+                a.append("--sample_at_first")
+        a += split_args(p.get("extra_args") or "")
+        steps.append({"name": "训练", "kind": "train", "cmd": a, "cwd": paths.MUSUBI, "info": {"quant": quant}})
+        if p.get("export_comfy"):
+            name = p.get("output_name") or "lora"
+            steps.append({"name": "导出 ComfyUI 格式", "kind": "post", "cwd": paths.MUSUBI,
+                          "cmd": [os.path.join(MUSUBI_SRC, "convert_lora.py"), "--input", os.path.join(out_dir, name + ".safetensors"),
+                                  "--output", os.path.join(out_dir, name + "_comfy.safetensors"), "--target", "other"]})
+        return steps
+
+    def write_sample_prompts(self, task, task_dir):
+        smp = task.get("sample") or {}
+        prompts = [x for x in smp.get("prompts") or [] if (x.get("prompt") or "").strip()]
+        if not smp.get("enabled") or not prompts:
+            return None
+        items = []
+        for pr in prompts:
+            d = {"prompt": (pr.get("prompt") or "").replace("\n", " ").strip()}
+            for k, key, conv in (("width", "width", int), ("height", "height", int), ("steps", "sample_steps", int),
+                                 ("cfg", "cfg_scale", float), ("seed", "seed", int)):
+                if pr.get(k) not in (None, ""):
+                    d[key] = conv(pr[k])
+            if float(pr.get("cfg") or 4) > 1:
+                d["negative_prompt"] = (pr.get("negative") or "").replace("\n", " ").strip() or " "
+            items.append(d)
+        return write_atomic(os.path.join(task_dir, "sample_prompts.json"), json.dumps(items, ensure_ascii=False, indent=1))
