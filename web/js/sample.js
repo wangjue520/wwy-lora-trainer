@@ -148,6 +148,7 @@
     promptExtras() {
       const spec = App.spec() || {}, p = App.params();
       if (spec.control === 'edit') return [{ k: 'control_image', ph: '测试用的原图（必填，多张用 ; 分隔）' }];
+      if (spec.id === 'minimax_h3' && p.h3_task === 'ref2va') return [{ k: 'control_image', ph: '参考图 / 参考视频（Ref2VA 测试要用，多个用 ; 分隔）' }];
       if (spec.id === 'minimax_h3' && p.h3_task === 'fl2va') return [{ k: 'first_frame', ph: '首帧图片（首尾帧训练出测试视频要用）' }, { k: 'last_frame', ph: '尾帧图片（可选）' }];
       return [];
     },

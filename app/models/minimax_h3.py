@@ -4,6 +4,7 @@
 一张卡片两种训练类型：视频 LoRA（文生视频 T2VA / 首尾帧 FL2VA）和图像 LoRA（单帧模式）。
 官方模型是 CFG 蒸馏过的：直接按普通 flow 目标训练会把模型练「去蒸馏」（视频越练越淡、图像约 50 步就结构崩坏），
 所以只提供 musubi 文档里验证过的三种损失方法：guidance loss（默认）、训练适配器、teacher matching。"""
+import json
 import os
 import re
 
@@ -66,15 +67,23 @@ class _H3Base(ModelSpec):
         Slot("audio_vae", "音频 VAE", ["h3_audio_vae"],
              help="H3 每条样本都带音频行（图片和无声视频也一样），所以必须有。",
              downloads=[{"label": "MiniMax-H3 音频 VAE fp32", "repo": CF, "file": "vae/minimax_h3_audio_vae_fp32.safetensors", "size_gb": 0.61}]),
+        Slot("dit_ref", "Ref2VA 主模型（只有练「参考图 Ref2VA」时用）", ["minimax_h3_dit"], required=False, allow_quant=True,
+             help="参考图 / 参考视频生成视频（例如替换人物）要用 Ref2VA 主模型，其他训练方式不用填。",
+             downloads=[{"label": "Ref2VA pruned int8 ConvRot", "repo": CF,
+                         "file": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors", "size_gb": 20.97}]),
     ]
 
     def accept(self, slot, item):
         if item["kind"] not in slot.kinds:
             return False
         n = item["name"].lower()
+        if slot.key == "dit_ref":
+            if item.get("quant") and not (item.get("qtype") == "int8" and "convrot" in n):
+                return False
+            return "ref2va" in n or item.get("h3_task") == "ref2va"
         if slot.key == "dit":
             if "ref2va" in n:
-                return False   # Ref2VA 主模型只给参考图训练用（下一版做）
+                return False   # Ref2VA 主模型放下面的「Ref2VA 主模型」槽位
             if re.search(r"turbo|lightx2v|distill|step", n):
                 return False
             if item.get("quant"):
@@ -201,6 +210,11 @@ class _H3Base(ModelSpec):
         out_dir = task["output_dir"]
         cache_dir = os.path.join(task_dir, "cache")
         loss = p.get("loss_method") or "guidance"
+        if self.train_task(p) == "ref2va":   # 参考图训练用 Ref2VA 主模型
+            if not m.get("dit_ref"):
+                raise ParamError("「参考图 Ref2VA」要用 Ref2VA 主模型：到「模型设置」选或下载「Ref2VA 主模型」。")
+            m = dict(m, dit=m["dit_ref"])
+        self._task_dir = task_dir
         quant = self.resolve_quant(p, m.get("dit"), gpu_mod.info())
         if loss == "adapter":
             if not (p.get("adapter_file") or "").strip() or not os.path.isfile(p["adapter_file"]):
@@ -335,6 +349,8 @@ class _H3Base(ModelSpec):
             line += f" --i {p['first_frame'].strip()}"
         if (p.get("last_frame") or "").strip():
             line += f" --ei {p['last_frame'].strip()}"
+        for r in [x.strip() for x in str(p.get("control_image") or "").split(";") if x.strip()]:
+            line += f" --ref {r}"   # Ref2VA 测试：参考图 / 参考视频
         return line
 
     def write_sample_prompts(self, task, task_dir):
@@ -353,6 +369,10 @@ class _H3Base(ModelSpec):
         if smp.get("enabled") and self.train_task(p) == "fl2va" and not any(
                 (x.get("first_frame") or x.get("last_frame")) for x in smp.get("prompts") or []):
             notes.append("首尾帧（FL2VA）训练的测试图要给首帧或尾帧图片，测试提示词里没填，本次不出测试图。")
+            return []
+        if smp.get("enabled") and self.train_task(p) == "ref2va" and not any(
+                (x.get("control_image") or "").strip() for x in smp.get("prompts") or []):
+            notes.append("参考图（Ref2VA）训练的测试要给参考图，测试提示词里没填，本次不出测试图。")
             return []
         f = self.write_sample_prompts(task, task_dir)
         if not f:
@@ -387,8 +407,12 @@ class MiniMaxH3Video(_H3Base):
         f = drop(f, "resolution", "resolution_wh", "bucket_no_upscale", "flip_aug")
         f = insert_after(f, "batch_size", [
             F("h3_task", "训练方式", "select", "t2va", "basic",
-              options=[["t2va", "文生视频 T2VA（画风 / 动作 / 概念 / 人物带触发词）"], ["fl2va", "首尾帧 FL2VA（给首帧 / 尾帧图生成视频）"]],
-              help="FL2VA 会自动用每段视频的第一帧和最后一帧当条件。"),
+              options=[["t2va", "文生视频 T2VA（画风 / 动作 / 概念 / 人物带触发词）"], ["fl2va", "首尾帧 FL2VA（给首帧 / 尾帧图生成视频）"],
+                       ["ref2va", "参考图 Ref2VA（给参考图 / 参考视频生成视频，例如替换人物）"]],
+              help="FL2VA 会自动用每段视频的第一帧和最后一帧当条件。Ref2VA 要给每个视频配参考：放在「参考文件夹」里，和视频同名"
+                   "（多张用 名字_0、名字_1，图片或视频都行，最多 9 张图 + 3 段视频）。"),
+            F("ref_dir", "参考文件夹（Ref2VA）", "dir", "", "basic", show_if={"h3_task": "ref2va"},
+              help="不填就用训练集里的「_参考」子文件夹。"),
             F("video_res", "视频分辨率（宽x高）", "select", "832x480", "basic",
               options=[["832x480", "832×480 横屏（推荐，3090 起步）"], ["480x832", "480×832 竖屏"], ["640x384", "640×384（省显存）"],
                        ["960x544", "960×544"], ["1280x720", "1280×720（48 GB+）"], ["custom", "自定义"]],
@@ -422,10 +446,44 @@ class MiniMaxH3Video(_H3Base):
         return super().loss_options() + [["teacher", "teacher matching · 首尾帧老师（练人物身份，外貌不写进标签）"]]
 
     def train_task(self, p):
-        return "fl2va" if (p.get("h3_task") == "fl2va" and p.get("loss_method") != "teacher") else "t2va"
+        if p.get("loss_method") == "teacher":
+            return "t2va"
+        return p.get("h3_task") if p.get("h3_task") in ("fl2va", "ref2va") else "t2va"
 
     def latent_task(self, p):
+        if p.get("h3_task") == "ref2va" and p.get("loss_method") != "teacher":
+            return "ref2va"
         return "fl2va" if (p.get("h3_task") == "fl2va" or p.get("loss_method") == "teacher") else "t2va"
+
+    def ref_records(self, p, subset_dir):
+        """Ref2VA：给 subset_dir 里每个视频找参考（参考文件夹里同名，或 名字_0 / 名字_1 …），返回 JSONL 记录。"""
+        import captionutil as cu
+        rd = (p.get("ref_dir") or "").strip() or os.path.join(p.get("dataset_dir") or "", "_参考")
+        if not os.path.isdir(rd):
+            raise ParamError(f"「参考图 Ref2VA」要给每个视频配参考：参考文件夹 {rd} 不存在。")
+        names = sorted(os.listdir(rd))
+        ext = p.get("caption_extension") or ".txt"
+        recs, missing = [], 0
+        for fn in sorted(os.listdir(subset_dir)):
+            if not fn.lower().endswith(cu.VIDEO_EXTS):
+                continue
+            stem = os.path.splitext(fn)[0]
+            refs = []
+            for r in names:
+                s, e = os.path.splitext(r)
+                m_ = re.match(r"^(.*)_(\d{1,4})$", s)
+                if s == stem or (m_ and m_.group(1) == stem):
+                    typ = "image" if e.lower() in cu.IMAGE_EXTS else ("video" if e.lower() in cu.VIDEO_EXTS else "")
+                    if typ:
+                        refs.append({"type": typ, "path": os.path.join(rd, r).replace("\\", "/")})
+            if not refs:
+                missing += 1
+                continue
+            cap = cu.read_caption(os.path.join(subset_dir, fn), ext) or ""
+            recs.append({"video_path": os.path.join(subset_dir, fn).replace("\\", "/"), "caption": cap.strip(), "references": refs[:12]})
+        if not recs:
+            raise ParamError(f"参考文件夹 {rd} 里没有和视频同名的参考图 / 参考视频。")
+        return recs, missing
 
     def te_task(self, p):
         return self.train_task(p)
@@ -463,7 +521,16 @@ class MiniMaxH3Video(_H3Base):
             raise ParamError("训练集里没有视频（mp4 / mov / webm / mkv …）。H3 视频 LoRA 要用视频训练；只有图片的话切到「图像 LoRA」。")
         fe = p.get("frame_extraction") or "head"
         for i, s in enumerate(subsets):
-            lines += ["", "[[datasets]]", f"video_directory = {q(s['dir'])}", f"cache_directory = {q(os.path.join(cache_dir, 'v' + str(i)))}",
+            if p.get("h3_task") == "ref2va":   # Ref2VA：参考写在 JSONL 里（video_path + caption + references）
+                recs, _miss = self.ref_records(p, s["dir"])
+                jl = os.path.join(getattr(self, "_task_dir", cache_dir), f"ref2va_{i}.jsonl")
+                os.makedirs(os.path.dirname(jl), exist_ok=True)
+                with open(jl, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n")
+                src = f"video_jsonl_file = {q(jl)}"
+            else:
+                src = f"video_directory = {q(s['dir'])}"
+            lines += ["", "[[datasets]]", src, f"cache_directory = {q(os.path.join(cache_dir, 'v' + str(i)))}",
                       f"num_repeats = {s['repeats']}", f"target_frames = [{n}]", f"frame_extraction = {q(fe)}"]
             if fe == "slide":
                 lines.append(f"frame_stride = {int(p.get('frame_stride') or 48)}")
