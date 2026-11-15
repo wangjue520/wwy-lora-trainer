@@ -24,7 +24,7 @@ EXTRA = {
     "ai-toolkit": {"label": "AI Toolkit（ostris）", "repo": "https://github.com/ostris/ai-toolkit", "branch": "main",
                    "dir": os.path.join(paths.ENGINES, "ai-toolkit"),
                    "desc": "ostris 的训练框架：LTX-2 / 2.3、FLUX.2 Klein、Qwen-Image-2.1、MiniMax H3 等（备用引擎）。",
-                   "pip": [["-r", "{relaxed}"]], "check": "import toolkit; print('ok')", "size_gb": 6.0,
+                   "pip": [["-r", "{relaxed}"]], "check": "from jobs import ExtensionJob; print('ok')", "size_gb": 6.0, "torch_audio": True,
                    # 上游钉死的几个版本没有 Python 3.13 的安装包（scipy 1.12 要现场编译会失败）或和 torch 2.11 对不上：放宽成「不低于」
                    "requirements": ["requirements_base.txt", "requirements.txt"],
                    "relax": {"scipy": "scipy>=1.12", "torchcodec": "torchcodec", "torchao": "torchao>=0.10", "matplotlib": "matplotlib>=3.10"}},
@@ -99,14 +99,16 @@ def install(job, name, update=False):
     for src, proxy, label in (netpick.rank_torch(v) or [(s, None, "默认") for s in envsetup.torch_sources()]):
         job.write(f"安装 PyTorch（{label}）")
         env = netpick.proxy_env(envsetup._env(), proxy)
-        if job.run_cmd([py, "-m", "pip", "install", "--progress-bar", "off"] + envsetup.torch_specs(v) + src, env=env) == 0:
+        specs = envsetup.torch_specs(v) + ([f"torchaudio=={envsetup.TORCH_VERSION}+{v}"] if e.get("torch_audio") else [])
+        if job.run_cmd([py, "-m", "pip", "install", "--progress-bar", "off"] + specs + src, env=env) == 0:
             ok = True
             break
     if not ok:
         raise RuntimeError("PyTorch 安装失败")
     pin = os.path.join(env_dir(name), "torch_pin.txt")
     with open(pin, "w", encoding="utf-8") as f:
-        f.write(f"torch=={envsetup.TORCH_VERSION}+{v}\ntorchvision=={envsetup.TORCHVISION_VERSION}+{v}\n")
+        f.write(f"torch=={envsetup.TORCH_VERSION}+{v}\ntorchvision=={envsetup.TORCHVISION_VERSION}+{v}\n"
+                + (f"torchaudio=={envsetup.TORCH_VERSION}+{v}\n" if e.get("torch_audio") else ""))
     relaxed = os.path.join(env_dir(name), "requirements_relaxed.txt")
     if e.get("requirements"):
         lines = []
@@ -123,6 +125,11 @@ def install(job, name, update=False):
         job.set_progress(0.5 + 0.4 * i / len(e["pip"]), f"安装 {e['label']} 依赖")
         args = [a.replace("{dir}", e["dir"]).replace("{relaxed}", relaxed) for a in args]
         _pip(job, py, args + ["-c", pin], cwd=e["dir"])
+    if os.name == "nt" and e.get("torch_audio"):
+        try:   # int8 ConvRot 的加速内核（AI Toolkit 量化 H3 / 千问 2.1 用）；装不上只是慢一些
+            _pip(job, py, ["triton-windows>=3.7,<3.8", "-c", pin])
+        except Exception as ex:  # noqa: BLE001
+            job.write(f"triton 没装上（不影响训练，只是 int8 量化慢一些）：{ex}")
     job.set_progress(0.95, "检查环境")
     if job.run_cmd([py, "-c", e["check"]], cwd=e["dir"], env=envsetup._env()) != 0:
         raise RuntimeError(f"{e['label']} 装好了但导入失败，看上面的日志")

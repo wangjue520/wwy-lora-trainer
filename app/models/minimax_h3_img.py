@@ -84,6 +84,10 @@ class MiniMaxH3Img(ModelSpec):
             F("caption_dropout", "标签随机丢弃比例", "float", 0.05, "adv", "训练细节", step=0.01, min=0, max=1),
             F("grad_accum", "梯度累积步数", "int", 1, "adv", "训练细节", min=1, max=64),
             F("low_vram", "低显存模式", "bool", True, "adv", "显存 / 速度", help="24 GB 显卡开着；48 GB 以上可以关掉更快。"),
+            F("layer_offload", "主模型分层卸载到内存", "bool", True, "adv", "显存 / 速度",
+              help="把一部分层放在内存里轮流搬进显卡（AI Toolkit 的 layer offloading）。24 GB 显卡要开，否则 1024 分辨率会显存不足。"),
+            F("offload_percent", "卸载比例", "float", 0.5, "adv", "显存 / 速度", step=0.1, min=0.1, max=1, show_if={"layer_offload": True},
+              help="0.5 = 一半的层放内存。还显存不足就调大，越大越慢。"),
             F("extra_args", "额外配置（JSON，合并进 process[0]）", "textarea", "", "adv", "其他",
               help='例如 {"train": {"timestep_type": "shift"}}'),
         ]
@@ -91,9 +95,9 @@ class MiniMaxH3Img(ModelSpec):
     def vram_presets(self):
         return [
             {"id": "24g", "label": "24 GB", "min_gb": 23, "note": "int8 主模型 + nvfp4 文本编码器 + 低显存模式，1024",
-             "values": {"low_vram": True, "resolution": 1024, "batch_size": 1}},
+             "values": {"low_vram": True, "layer_offload": True, "offload_percent": 0.5, "resolution": 1024, "batch_size": 1}},
             {"id": "48g", "label": "48 GB+", "min_gb": 46, "note": "关低显存，1536",
-             "values": {"low_vram": False, "resolution": 1536, "batch_size": 1}},
+             "values": {"low_vram": False, "layer_offload": False, "resolution": 1536, "batch_size": 1}},
         ]
 
     def build_steps(self, task, task_dir):
@@ -124,6 +128,10 @@ class MiniMaxH3Img(ModelSpec):
                  "quantize_te": True, "qtype_te": "nvfp4" if "nvfp4" in os.path.basename(te).lower() else "convrot8",
                  "low_vram": bool(p.get("low_vram", True)),
                  "model_kwargs": {k: v for k, v in (("dit_path", dit), ("text_encoder_path", te), ("vae_path", vae)) if v}}
+        if p.get("layer_offload", True):
+            model["layer_offloading"] = True
+            model["layer_offloading_transformer_percent"] = float(p.get("offload_percent") or 0.5)
+            model["layer_offloading_text_encoder_percent"] = 1.0
         if p.get("use_adapter", True):
             model["assistant_lora_path"] = ADAPTER
         proc = {
