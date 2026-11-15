@@ -69,7 +69,7 @@
     show() {
       const d = T();
       if (!d.mode_chosen) d.mode = specMode();
-      if (!d.target_chosen) d.target = specTarget();
+      if (!d.target_chosen || d.target_spec !== (App.spec() || {}).id) d.target = specTarget();   // 手动选的只对当时的底模有效
       if (!d.dir) d.dir = App.params().dataset_dir || App.state.tagger.last_dir || '';
       $('#tag-dir').value = d.dir || ''; $('#tag-trigger').value = d.trigger || ''; $('#tag-ext').value = d.ext || '.txt';
       P.dirHint(); P.renderModes(); P.renderOpts(); P.renderSeg();
@@ -181,7 +181,7 @@
       if (!el) { el = h('<div id="tag-targets" class="row" style="gap:8px;margin-bottom:10px"><span class="muted">反推对象</span><div class="seg"></div></div>'); $('#tag-modes').before(el); }
       const seg = el.querySelector('.seg'), d = T();
       seg.innerHTML = TARGETS.map(([k, n]) => `<button data-v="${k}" class="${d.target === k ? 'on' : ''}">${n}</button>`).join('');
-      App.$$('button', seg).forEach(b => b.onclick = () => { d.target = b.dataset.v; d.target_chosen = true; App.saveDraft(); P.dirHint(); P.renderModes(); P.renderOpts(); });
+      App.$$('button', seg).forEach(b => b.onclick = () => { d.target = b.dataset.v; d.target_chosen = true; d.target_spec = (App.spec() || {}).id; App.saveDraft(); P.dirHint(); P.renderModes(); P.renderOpts(); });
     },
     renderModes() {
       P.renderTargets(); P.renderVideoTools(); P.renderPairTools();
@@ -357,7 +357,7 @@
     async start() {
       const d = T();
       if (!d.mode_chosen) d.mode = specMode();
-      if (!d.target_chosen) d.target = specTarget();
+      if (!d.target_chosen || d.target_spec !== (App.spec() || {}).id) d.target = specTarget();   // 手动选的只对当时的底模有效
       const mode = P.curMode();
       if (!d.dir) { App.toast('先选择训练集文件夹', 'bad'); return; }
       if (mode !== 'api' && !App.state.env.env) {
