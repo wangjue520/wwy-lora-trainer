@@ -10,7 +10,7 @@ import re
 import paths
 from .base import ModelSpec, Slot, F, ParamError, dataset_subsets, q, split_args, write_atomic, control_dir_for, control_pairs
 from .common import common_fields, insert_after, override, drop, common_args, common_network_args, optimizer_name, SCHEDULERS, \
-    scheduler_name, resolution_wh
+    scheduler_name, resolution_wh, lycoris_fields, network_module, lycoris_args
 from .krea2 import OPTIMIZERS
 
 MUSUBI_SRC = os.path.join(paths.MUSUBI, "src", "musubi_tuner")
@@ -169,7 +169,7 @@ class _QwenBase(ModelSpec):
              "--lr_scheduler", scheduler_name(p),
              "--max_grad_norm", str(p.get("max_grad_norm") if p.get("max_grad_norm") is not None else 1.0),
              "--max_data_loader_n_workers", str(int(p.get("num_workers") or 0)),
-             "--network_module", "networks.lora_qwen_image",
+             "--network_module", network_module(p, "networks.lora_qwen_image"),
              "--network_dim", str(int(p.get("network_dim") or 16)), "--network_alpha", str(p.get("network_alpha") or 16),
              "--seed", str(int(p.get("seed") or 42)),
              "--gradient_accumulation_steps", str(int(p.get("grad_accum") or 1)),
@@ -198,7 +198,7 @@ class _QwenBase(ModelSpec):
             a += ["--optimizer_args"] + split_args(p["optimizer_args"])
         if float(p.get("network_dropout") or 0) > 0:
             a += ["--network_dropout", str(p["network_dropout"])]
-        net_args = common_network_args(p)
+        net_args = common_network_args(p) + lycoris_args(p)
         if net_args:
             a += ["--network_args"] + net_args
         if p.get("network_weights"):
@@ -357,3 +357,7 @@ class QwenImageEdit(_QwenBase):
             return None   # 编辑模型的测试图必须给原图
         d["control_image_path"] = imgs
         return d
+
+
+for _cls in (QwenImage, QwenImageEdit):   # LoHa / LoKr：musubi 的通用模块支持 Qwen-Image 系列
+    _cls.params = (lambda orig: lambda self: insert_after(orig(self), "module_dropout", lycoris_fields()))(_cls.params)

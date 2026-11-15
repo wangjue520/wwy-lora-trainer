@@ -11,7 +11,7 @@ import re
 import paths
 from .base import ModelSpec, Slot, F, ParamError, dataset_subsets, q, split_args, write_atomic, control_dir_for
 from .common import common_fields, insert_after, override, drop, common_args, common_network_args, optimizer_name, SCHEDULERS, \
-    scheduler_name, resolution_wh
+    scheduler_name, resolution_wh, lycoris_fields, network_module, lycoris_args
 from .krea2 import OPTIMIZERS
 
 MUSUBI_SRC = os.path.join(paths.MUSUBI, "src", "musubi_tuner")
@@ -156,7 +156,7 @@ class Flux2(ModelSpec):
              "--timestep_sampling", p.get("timestep_sampling") or "flux2_shift", "--weighting_scheme", p.get("weighting_scheme") or "none",
              "--optimizer_type", optimizer_name(p), "--learning_rate", str(p.get("learning_rate")), "--lr_scheduler", scheduler_name(p),
              "--max_grad_norm", str(p.get("max_grad_norm") if p.get("max_grad_norm") is not None else 1.0),
-             "--max_data_loader_n_workers", str(int(p.get("num_workers") or 0)), "--network_module", "networks.lora_flux_2",
+             "--max_data_loader_n_workers", str(int(p.get("num_workers") or 0)), "--network_module", network_module(p, "networks.lora_flux_2"),
              "--network_dim", str(int(p.get("network_dim") or 32)), "--network_alpha", str(p.get("network_alpha") or 32),
              "--seed", str(int(p.get("seed") or 42)), "--gradient_accumulation_steps", str(int(p.get("grad_accum") or 1)),
              "--output_dir", out_dir, "--output_name", p.get("output_name") or "lora"]
@@ -183,7 +183,7 @@ class Flux2(ModelSpec):
         a += common_args(cp, task_dir)
         if (p.get("optimizer_args") or "").strip():
             a += ["--optimizer_args"] + split_args(p["optimizer_args"])
-        net_args = common_network_args(p)
+        net_args = common_network_args(p) + lycoris_args(p)
         if net_args:
             a += ["--network_args"] + net_args
         if p.get("network_weights"):
@@ -230,3 +230,7 @@ class Flux2(ModelSpec):
                 d["control_image_path"] = [x.strip() for x in pr["control_image"].split(";") if x.strip()]
             items.append(d)
         return write_atomic(os.path.join(task_dir, "sample_prompts.json"), json.dumps(items, ensure_ascii=False, indent=1))
+
+
+_fx_params = Flux2.params
+Flux2.params = lambda self: insert_after(_fx_params(self), "module_dropout", lycoris_fields())

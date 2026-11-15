@@ -298,3 +298,26 @@ def insert_after(fields, after_key, new_fields):
         if f["key"] == after_key:
             out.extend(new_fields)
     return out
+
+
+# ---------------- musubi 的 LoHa / LoKr（千问、Z-Image、FLUX.2、Wan 等支持；Krea 2 / H3 不支持） ----------------
+def lycoris_fields():
+    return [
+        F("network_type", "网络类型", "select", "lora", "adv", "LoRA 结构",
+          options=[["lora", "LoRA（默认，兼容性最好）"], ["lokr", "LoKr（文件小、表达力强，学习率可以高一些）"],
+                   ["loha", "LoHa（同 rank 参数量约是 LoRA 的两倍）"]],
+          help="LoKr / LoHa 来自 LyCORIS，ComfyUI 能直接加载；WebUI 要看插件是否支持。"),
+        F("lokr_factor", "LoKr 分解系数 factor", "int", -1, "adv", "LoRA 结构", show_if={"network_type": "lokr"},
+          help="-1 = 自动均衡分解（推荐）；正数 = 强制按这个数分解，越小文件越小。"),
+    ]
+
+
+def network_module(p, default):
+    """LoRA 用各底模自己的模块；LoHa / LoKr 用 musubi 的通用模块（自动识别架构）。"""
+    return {"loha": "networks.loha", "lokr": "networks.lokr"}.get(p.get("network_type") or "lora", default)
+
+
+def lycoris_args(p):
+    if (p.get("network_type") or "lora") == "lokr" and int(p.get("lokr_factor") or -1) != -1:
+        return [f"factor={int(p['lokr_factor'])}"]
+    return []
