@@ -210,9 +210,13 @@
         cell('model', 'CHECKPOINT · 主模型', c.models.dit ? App.base(c.models.dit) : '未选择', missing.length ? '缺少：' + missing.join('、') : '模型文件齐全', missing.length > 0) +
         cell('params', 'DATASET · 训练集', estimate && estimate.images ? `${estimate.images} 张` : '未设置', p.dataset_dir || '到高级参数里选择', !(estimate && estimate.images)) +
         cell('params', 'STEPS · 总步数', estimate ? String(estimate.total_steps) : '—', estimate ? `${estimate.epochs} 轮 × ${estimate.steps_per_epoch} 步` : '') +
-        cell('params', 'NETWORK', `dim ${p.network_dim} / α ${p.network_alpha}`, `批量 ${p.batch_size} · 分辨率 ${p.resolution}`) +
-        cell('params', 'LR · 学习率', isFinite(lr) ? lr.toExponential(1).replace('e-', 'e-') : String(p.learning_rate), `${p.optimizer_type} · ${p.lr_scheduler}`) +
-        cell('sample', 'PREVIEW · 测试', !c.sample.enabled ? '关闭' : c.sample.follow_save !== false ? (p.save_every_n_epochs > 0 ? `每 ${p.save_every_n_epochs} 轮` : '训练结束时')
+        cell('params', 'NETWORK', `dim ${p.network_dim}` + (p.network_alpha != null ? ` / α ${p.network_alpha}` : ''),
+          `批量 ${p.batch_size || 1} · ` + (p.resolution != null ? `分辨率 ${p.resolution === 'custom' ? p.resolution_wh : p.resolution}`
+            : p.video_res ? `视频 ${p.video_res === 'custom' ? p.video_res_custom : p.video_res} · ${p.target_frames} 帧`
+              : p.max_pixels ? `最大 ${Math.round(Math.sqrt(p.max_pixels))}² 面积` : '')) +
+        cell('params', 'LR · 学习率', isFinite(lr) ? lr.toExponential(1).replace('e-', 'e-') : String(p.learning_rate),
+          [p.optimizer_type || (spec.engine === 'DiffSynth' ? 'AdamW' : ''), p.lr_scheduler || (spec.engine === 'DiffSynth' ? '预热后恒定' : '')].filter(Boolean).join(' · ')) +
+        cell('sample', 'PREVIEW · 测试', /DiffSynth|AI Toolkit/.test(spec.engine) ? '训练中不出图' : !c.sample.enabled ? '关闭' :c.sample.follow_save !== false ? (p.save_every_n_epochs > 0 ? `每 ${p.save_every_n_epochs} 轮` : '训练结束时')
           : (c.sample.every_n_epochs > 0 ? `每 ${c.sample.every_n_epochs} 轮` : `每 ${c.sample.every_n_steps || '—'} 步`), `${(c.sample.prompts || []).length} 条提示词`) +
         cell('params', 'NAME · 保存名称', p.output_name || '—', App.nameMismatch(p.output_name) ? `名称里写着 ${App.nameMismatch(p.output_name).other}，点这里去改`
           : p.gradient_checkpointing ? '梯度检查点：开' : '梯度检查点：关', !!App.nameMismatch(p.output_name));
