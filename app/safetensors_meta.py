@@ -7,7 +7,7 @@ import os
 import re
 import struct
 
-VERSION = 10   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
+VERSION = 11   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
 QUANT_DTYPES = {"I8", "U8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "I4", "U4"}
 _PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
@@ -153,6 +153,11 @@ def classify(path):
         info["kind"] = "h3_audio_vae"
         return info
 
+    # LTX-2 / 2.3（Lightricks，视频 + 音频单文件，里面带 VAE / 音频 VAE）
+    if "audio_adaln_single.linear.bias" in keys and any(k.startswith("transformer_blocks.0.audio_attn1.") for k in list(keys)[:3000]):
+        info["kind"] = "ltx2_dit"
+        return info
+
     # FLUX.2（Klein 4B / 9B、dev）：BFL 格式，双流 / 单流块共用调制层
     if "double_stream_modulation_img.lin.weight" in keys:
         info["kind"] = "flux2_dit"
@@ -248,7 +253,7 @@ def classify(path):
 # ---------------- LoRA 文件：继续训练前看清它是给哪个底模的、dim / alpha 多少 ----------------
 _LORA_BASE_META = [   # (元数据里出现的字样, 底模 family；! 开头是本训练器不支持的底模)
     ("minimax_h3_image", "minimax_h3_img"), ("qwen_image_21", "qwen_image21"), ("qwen-image-2.1", "qwen_image21"),
-    ("minimax", "minimax_h3"), ("zimage", "zimage"), ("z_image", "zimage"), ("z-image", "zimage"), ("flux.2", "flux2"), ("flux2", "flux2"), ("flux_2", "flux2"), ("qwen_image_edit", "qwen_image_edit"), ("qwen-image-edit", "qwen_image_edit"),
+    ("minimax", "minimax_h3"), ("zimage", "zimage"), ("z_image", "zimage"), ("z-image", "zimage"), ("flux.2", "flux2"), ("flux2", "flux2"), ("flux_2", "flux2"), ("ltx", "ltx23"), ("qwen_image_edit", "qwen_image_edit"), ("qwen-image-edit", "qwen_image_edit"),
     ("qwen_image", "qwen_image"), ("qwen-image", "qwen_image"),
     ("anima", "anima"), ("krea", "krea2"), ("moss", "moss"), ("stable-diffusion-xl", "sdxl"), ("sdxl", "sdxl"),
     ("stable-diffusion-v1", "!SD 1.5"), ("sd_v1", "!SD 1.5"), ("flux", "!FLUX"),
