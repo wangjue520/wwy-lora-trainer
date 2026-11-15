@@ -1546,7 +1546,7 @@ _FAMILIES = [   # (正则, 底模 id；!开头 = 这个训练器不支持的底�
     (r"moss", "moss"),
     (r"flux|chroma", "!FLUX"),
     (r"\bsd3|sd3_|stable[-_ ]?diffusion[-_ ]?3", "!SD3"),
-    (r"qwen[-_]?image[-_]?2\.1|qwen_image_21|qwen_image_2", "!Qwen-Image-2.1"),
+    (r"qwen[-_]?image[-_]?2\.1|qwen_image_21|qwen_image_2\b", "qwen_image21"),
     (r"qwen[-_]?image[-_]?edit|edit[-_]?2509|edit[-_]?2511|edit[-_]?plus", "qwen_image_edit"),
     (r"qwen[-_]?image", "qwen_image"),
     (r"minimax[-_]?h3", "minimax_h3"),
@@ -1563,6 +1563,20 @@ _FAMILIES = [   # (正则, 底模 id；!开头 = 这个训练器不支持的底�
 
 
 def _family(signals):
+    fam = _family0(signals)
+    # 千问的几个版本训练脚本同名（qwen_image_train_network.py）：脚本名先匹配成生图，再看模型文件名 / --model_version 细分
+    if fam in ("qwen_image", "qwen_image_edit", "!Qwen-Image-2.1"):
+        low = " ".join(str(s or "").lower() for s in signals)
+        if re.search(r"qwen[-_]?image[-_]?2\.1|qwen_image_21|qwen_image_2\b", low):
+            return "qwen_image21"
+        if re.search(r"edit|2509|2511", low):
+            return "qwen_image_edit"
+    if fam == "minimax_h3" and re.search(r"minimax_h3_image|h3[-_]image", " ".join(str(s or "").lower() for s in signals)):
+        return "minimax_h3_img"
+    return fam
+
+
+def _family0(signals):
     for s in signals:
         s = str(s or "").strip().lower()
         if not s:

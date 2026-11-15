@@ -5,6 +5,7 @@
 进度以「@@{json}」行输出，界面进程解析后显示；其余输出进日志。"""
 import csv
 import json
+import re
 import os
 import threading
 import sys
@@ -668,7 +669,7 @@ def main_media(cfg, target):
                 else:
                     fr, fps, _ = mc.frames(f, fps=float(mcfg.get("video_fps") or 2.0), max_frames=int(mcfg.get("max_frames") or 24))
                     text = vlm.video(fr, fps, prompt)
-                text = cu.clean_text(text)
+                text = re.sub(r"\bSound\s*:", "sound:", cu.clean_text(text))   # H3 的写法是小写 sound:
                 if dlg:
                     text = (text + " " + dlg).strip()
             final = cu.compose(existing, None, text, out)

@@ -24,7 +24,10 @@ EXTRA = {
     "ai-toolkit": {"label": "AI Toolkit（ostris）", "repo": "https://github.com/ostris/ai-toolkit", "branch": "main",
                    "dir": os.path.join(paths.ENGINES, "ai-toolkit"),
                    "desc": "ostris 的训练框架：LTX-2 / 2.3、FLUX.2 Klein、Qwen-Image-2.1、MiniMax H3 等（备用引擎）。",
-                   "pip": [["-r", "{dir}/requirements.txt"]], "check": "import toolkit; print('ok')", "size_gb": 6.0},
+                   "pip": [["-r", "{relaxed}"]], "check": "import toolkit; print('ok')", "size_gb": 6.0,
+                   # 上游钉死的几个版本没有 Python 3.13 的安装包（scipy 1.12 要现场编译会失败）或和 torch 2.11 对不上：放宽成「不低于」
+                   "requirements": ["requirements_base.txt", "requirements.txt"],
+                   "relax": {"scipy": "scipy>=1.12", "torchcodec": "torchcodec", "torchao": "torchao>=0.10", "matplotlib": "matplotlib>=3.10"}},
 }
 
 
@@ -104,9 +107,21 @@ def install(job, name, update=False):
     pin = os.path.join(env_dir(name), "torch_pin.txt")
     with open(pin, "w", encoding="utf-8") as f:
         f.write(f"torch=={envsetup.TORCH_VERSION}+{v}\ntorchvision=={envsetup.TORCHVISION_VERSION}+{v}\n")
+    relaxed = os.path.join(env_dir(name), "requirements_relaxed.txt")
+    if e.get("requirements"):
+        lines = []
+        for rf in e["requirements"]:
+            for ln in open(os.path.join(e["dir"], rf), encoding="utf-8").read().splitlines():
+                s = ln.strip()
+                if not s or s.startswith("#") or s.startswith("-r"):
+                    continue
+                pkg = s.split("==")[0].split(">=")[0].strip().lower()
+                lines.append(e.get("relax", {}).get(pkg, s))
+        with open(relaxed, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
     for i, args in enumerate(e["pip"]):
         job.set_progress(0.5 + 0.4 * i / len(e["pip"]), f"安装 {e['label']} 依赖")
-        args = [a.replace("{dir}", e["dir"]) for a in args]
+        args = [a.replace("{dir}", e["dir"]).replace("{relaxed}", relaxed) for a in args]
         _pip(job, py, args + ["-c", pin], cwd=e["dir"])
     job.set_progress(0.95, "检查环境")
     if job.run_cmd([py, "-c", e["check"]], cwd=e["dir"], env=envsetup._env()) != 0:

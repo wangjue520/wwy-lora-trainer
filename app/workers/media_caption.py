@@ -125,7 +125,17 @@ class Omni:
         emit(stage="load", text="加载全模态模型到显卡（4bit）…")
         q = cfg.get("quant") or "auto"
         kw = {"dtype": torch.bfloat16, "device_map": "cuda"}
-        if q in ("auto", "4bit") or key == "qwen3omni30b":
+        if key == "qwen3omni30b":
+            # Qwen3-Omni 的 MoE 专家是融合参数（nn.Parameter），bitsandbytes 量化不了：bf16 约 62 GB，
+            # 显存放不下的部分自动放到内存（device_map=auto），24 GB 显卡能跑但很慢
+            free = torch.cuda.mem_get_info()[0] / 2 ** 30
+            kw = {"dtype": torch.bfloat16, "device_map": "auto",
+                  "max_memory": {0: f"{max(4, int(free - 5))}GiB", "cpu": "60GiB"}}
+            if free < 60:
+                log(f"显存只有 {free:.0f} GB，Qwen3-Omni（bf16 约 62 GB）放不下的部分会放到内存里，速度会慢很多")
+        elif q == "auto" and torch.cuda.mem_get_info()[0] / 2 ** 30 >= 20:
+            pass   # 7B bf16 约 16 GB：显存够就不量化（实测 4bit 听不清人声，会说「没有声音」）
+        elif q in ("auto", "4bit"):
             from transformers import BitsAndBytesConfig
             kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_quant_type="nf4",
                                                            llm_int8_skip_modules=["audio_tower", "visual", "lm_head", "talker", "token2wav", "code2wav"])
@@ -133,10 +143,8 @@ class Omni:
             from transformers import BitsAndBytesConfig
             kw["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True, llm_int8_skip_modules=["audio_tower", "visual", "lm_head"])
         cls = getattr(transformers, info["cls"])
-        if key == "qwen25omni7b":
-            self.model = cls.from_pretrained(d, enable_audio_output=False, **kw).eval()
-        else:
-            self.model = cls.from_pretrained(d, **kw).eval()
+        # 只加载 thinker（听 / 看 + 写字），不要说话的 talker / token2wav（也就不需要 spk_dict.pt）
+        self.model = cls.from_pretrained(d, **kw).eval()
         self.proc = getattr(transformers, info["proc"]).from_pretrained(d)
         self.torch = torch
         self.cfg = cfg
@@ -159,8 +167,9 @@ class Omni:
         if wav is not None:
             kw["audio"] = [wav]
         try:
-            inputs = self.proc(**kw, fps=[fps], do_sample_frames=False)
-        except TypeError:
+            inputs = self.proc(**kw, fps=float(fps), do_sample_frames=False)
+        except Exception as e:  # noqa: BLE001  不同版本的处理器参数不一样：退回默认（按 2 fps 算时间）
+            log(f"（处理器不接受 fps 参数，用默认值：{str(e)[:120]}）")
             inputs = self.proc(**kw)
         inputs = inputs.to(self.model.device)
         for k, v in list(inputs.items()):
@@ -169,12 +178,19 @@ class Omni:
         if "input_features" in inputs:
             inputs["input_features"] = inputs["input_features"].to(torch.bfloat16)
         with torch.no_grad():
-            gk = dict(max_new_tokens=max_tokens, do_sample=False, repetition_penalty=1.05)
-            if self.key == "qwen25omni7b":
-                gk["return_audio"] = False
+            tok = getattr(self.proc, "tokenizer", self.proc)
+            eos = [i for i in (tok.convert_tokens_to_ids("<|im_end|>"), tok.convert_tokens_to_ids("<|endoftext|>"), tok.eos_token_id)
+                   if isinstance(i, int) and i >= 0]
+            gk = dict(max_new_tokens=max_tokens, do_sample=False, repetition_penalty=1.05, eos_token_id=sorted(set(eos)))
             out = self.model.generate(**inputs, **gk)
         seq = out.sequences if hasattr(out, "sequences") else (out[0] if isinstance(out, tuple) else out)
         res = self.proc.batch_decode(seq[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
         del inputs
         torch.cuda.empty_cache()
-        return (res.split("</think>", 1)[1] if "</think>" in res else res).strip()
+        res = (res.split("</think>", 1)[1] if "</think>" in res else res).strip()
+        # 聊天模型爱在最后反问一句（「你觉得这段舞怎么样？」）：去掉结尾的问句
+        import re as _re
+        parts = _re.split(r"(?<=[.!?。！？])\s+", res)
+        while len(parts) > 1 and parts[-1].rstrip().endswith(("?", "？")):
+            parts.pop()
+        return " ".join(parts).strip()

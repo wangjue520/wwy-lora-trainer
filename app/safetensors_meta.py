@@ -7,7 +7,7 @@ import os
 import re
 import struct
 
-VERSION = 7   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
+VERSION = 8   # 分类规则改了就加 1，扫描缓存里旧版本的结果会重新分类
 QUANT_DTYPES = {"I8", "U8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "I4", "U4"}
 _PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
@@ -144,8 +144,10 @@ def classify(path):
         info["pruned"] = "adaln_t_table" in keys or "pruned" in name
         return info
     # MiniMax-H3 视频 VAE（ViT 解码器）/ 音频 VAE
-    if "decoder.register_tokens" in keys and "encoder.conv_in.weight" in keys or "minimax_h3_video_vae" in meta:
-        info["kind"] = "h3_video_vae"
+    if "decoder.register_tokens" in keys or "minimax_h3_video_vae" in meta:
+        # 视频 VAE 的解码器宽 2048、编码器是 3D 卷积；H3-Image 的图像 VAE 解码器宽 1024
+        rt = shape("decoder.register_tokens") or [0, 0, 0]
+        info["kind"] = "minimax_h3_image_vae" if rt[-1] == 1024 and "minimax_h3_video_vae" not in meta else "h3_video_vae"
         return info
     if ("dec_in_proj.weight" in keys and "mean_proj.weight" in keys) or "minimax_h3_audio_vae" in meta:
         info["kind"] = "h3_audio_vae"

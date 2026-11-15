@@ -17,8 +17,8 @@ VLM_MODELS = {
 # 能同时看视频、听声音的全模态模型（视频反推「连声音一起描述」用）
 OMNI_MODELS = {
     "qwen25omni7b": {"label": "Qwen2.5-Omni-7B（看画面 + 听声音，24 GB 显卡稳定）", "repo": "Qwen/Qwen2.5-Omni-7B", "size_gb": 22.4,
-                     "cls": "Qwen2_5OmniForConditionalGeneration", "proc": "Qwen2_5OmniProcessor"},
-    "qwen3omni30b": {"label": "Qwen3-Omni-30B-A3B（效果最好，4bit 约 18 GB 显存，第一次下载约 70 GB）", "repo": "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+                     "cls": "Qwen2_5OmniThinkerForConditionalGeneration", "proc": "Qwen2_5OmniProcessor"},
+    "qwen3omni30b": {"label": "Qwen3-Omni-30B-A3B（效果最好；bf16 约 62 GB，48 GB 以上显卡才快，24 GB 显卡会放到内存里、很慢；下载约 70 GB）", "repo": "Qwen/Qwen3-Omni-30B-A3B-Instruct",
                      "size_gb": 70.5, "cls": "Qwen3OmniMoeThinkerForConditionalGeneration", "proc": "Qwen3OmniMoeProcessor"},
 }
 # 对白转写（faster-whisper）
@@ -96,7 +96,8 @@ VIDEO_PRESETS = {
 }
 # Omni 能直接听到声音：多要求把声音写细
 OMNI_SOUND = (" You can hear the audio track: describe the music (genre, instruments, tempo, mood), ambient sounds, sound effects and "
-              "any voices (gender, tone, emotion, language) precisely in the 'sound:' sentence. Do not transcribe the exact words.")
+              "any voices (gender, tone, emotion, language) precisely in the 'sound:' sentence. Do not transcribe the exact words. "
+              "Output only the caption itself: no greetings, no questions, no comments.")
 
 # ---- 编辑指令（原图 → 目标图，给 Qwen-Image-Edit 这类编辑模型） ----
 EDIT_PRESETS = {
