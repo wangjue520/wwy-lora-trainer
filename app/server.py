@@ -820,6 +820,57 @@ def _env_status(_):
     return envsetup.status()
 
 
+@api("edit.make_controls")
+def _edit_make_controls(a):
+    """编辑训练集：从目标图自动造原图（灰度 / 线稿 / 模糊 / 打码 / 降分辨率 / JPEG），存到训练集的 _原图 子文件夹。"""
+    d = a.get("dir") or ""
+    if not os.path.isdir(d):
+        raise ValueError("训练集文件夹不存在")
+    files = cu.list_images(d, False)
+    if not files:
+        raise ValueError("这个文件夹里没有图片")
+    mode = a.get("mode") or "gray"
+    py = paths.env_python()
+    if not py:
+        raise ValueError("要先安装训练环境")
+    out = (a.get("out_dir") or "").strip() or os.path.join(d, "_原图")
+    cfg = {"files": files, "out_dir": out, "mode": mode, "strength": float(a.get("strength") or 0.5),
+           "skip_existing": bool(a.get("skip_existing"))}
+    names = {"gray": "灰度", "lineart": "线稿", "blur": "模糊", "mosaic": "打码", "lowres": "降分辨率", "jpeg": "JPEG 压缩"}
+
+    def run(job):
+        cf = os.path.join(paths.DATA, f"mk_{job.id}.json")
+        json.dump(cfg, open(cf, "w", encoding="utf-8"), ensure_ascii=False)
+        st = {"made": 0, "failed": 0}
+
+        def parse(line):
+            if not line.startswith("@@"):
+                return True
+            dd = json.loads(line[2:])
+            if "i" in dd:
+                job.set_progress(dd["i"] / dd["n"], f"{dd['i']} / {dd['n']}")
+                if dd.get("error"):
+                    st["failed"] += 1
+                    job.write(f"[失败] {os.path.basename(dd['file'])}：{dd['error']}")
+                elif dd.get("made"):
+                    st["made"] += 1
+            return False
+
+        try:
+            rc = job.run_cmd([py, os.path.join(paths.APP, "workers", "make_controls.py"), cf], cwd=paths.APP, env=settings.child_env(), parse=parse)
+        finally:
+            try:
+                os.remove(cf)
+            except OSError:
+                pass
+        if rc != 0 and not job.stop_flag:
+            raise RuntimeError("造原图出错，看上面的日志")
+        job.write(f"{names.get(mode, mode)}原图 {st['made']} 张 → {out}")
+        return dict(st, out_dir=out)
+
+    return jobs.start("edit", f"自动造原图（{names.get(mode, mode)}）· {len(files)} 张", run).id
+
+
 @api("video.tools")
 def _video_tools(a):
     """视频训练集工具：check 体检 / fix 统一转 24 fps / split 切片。结果写进作业日志，fix / split 输出到新文件夹。"""

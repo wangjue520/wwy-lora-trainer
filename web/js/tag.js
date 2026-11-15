@@ -144,6 +144,38 @@
         }
       }, 1000);
     },
+    // 编辑训练集：从目标图自动造原图（只在反推对象是编辑配对时显示）
+    renderPairTools() {
+      let el = $('#tag-ptools');
+      if (!el) {
+        el = h(`<div id="tag-ptools" class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><span class="muted">自动造原图</span>
+          <select id="tag-pt-mode" style="width:auto"><option value="gray">灰度（练上色）</option><option value="lineart">线稿（练线稿上色）</option>
+          <option value="mosaic">打码（练去码）</option><option value="blur">模糊（练清晰化）</option><option value="lowres">降分辨率（练超分）</option>
+          <option value="jpeg">JPEG 压缩（练去压缩痕迹）</option></select>
+          <span class="muted">强度</span><input type="number" id="tag-pt-str" value="0.5" step="0.1" min="0" max="1" style="width:64px">
+          <button class="btn btn-sm" id="tag-pt-go" title="训练集里的图当目标图，造出的原图存到训练集的 _原图 子文件夹（同名）">生成到 _原图</button></div>`);
+        $('#tag-dir-hint').after(el);
+        $('#tag-pt-go').onclick = P.makeControls;
+      }
+      el.hidden = T().target !== 'pair';
+    },
+    async makeControls() {
+      const d = T(); if (!d.dir) { App.toast('先选择训练集文件夹', 'bad'); return; }
+      const mode = $('#tag-pt-mode').value;
+      if (!(await App.confirm('自动造原图', `把 ${esc(d.dir)} 里的图当目标图，生成原图存到它的 _原图 子文件夹（同名的会被覆盖）。`, '开始'))) return;
+      let id;
+      try { id = await api('edit.make_controls', { dir: d.dir, mode, strength: parseFloat($('#tag-pt-str').value) || 0.5 }); }
+      catch (e) { App.toast(e.message, 'bad'); return; }
+      const timer = setInterval(async () => {
+        const j = await api('jobs.get', { id, log: 50 }).catch(() => null); if (!j) return;
+        $('#tag-prog i').style.width = (j.progress || 0) * 100 + '%'; $('#tag-prog-text').textContent = j.title + ' · ' + (j.progress_text || '');
+        if (j.status !== 'running') {
+          clearInterval(timer);
+          if (j.status === 'done') { App.toast(`已生成 ${j.result.made} 张原图到 ${j.result.out_dir}`, 'ok'); P.dirHint(); }
+          else App.toast(j.error || '失败', 'bad');
+        }
+      }, 800);
+    },
     renderTargets() {
       let el = $('#tag-targets');
       if (!el) { el = h('<div id="tag-targets" class="row" style="gap:8px;margin-bottom:10px"><span class="muted">反推对象</span><div class="seg"></div></div>'); $('#tag-modes').before(el); }
@@ -152,7 +184,7 @@
       App.$$('button', seg).forEach(b => b.onclick = () => { d.target = b.dataset.v; d.target_chosen = true; App.saveDraft(); P.dirHint(); P.renderModes(); P.renderOpts(); });
     },
     renderModes() {
-      P.renderTargets(); P.renderVideoTools();
+      P.renderTargets(); P.renderVideoTools(); P.renderPairTools();
       const d0 = T();
       if (d0.target !== 'image') {
         const el = $('#tag-modes'); el.innerHTML = '';

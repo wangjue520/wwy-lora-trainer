@@ -879,7 +879,7 @@ def list_samples(t):
     res = []
     if os.path.isdir(d):
         for fn in os.listdir(d):
-            if not fn.lower().endswith((".png", ".jpg", ".webp")) or not fn.startswith(name + "_"):
+            if not fn.lower().endswith((".png", ".jpg", ".webp", ".mp4")) or not fn.startswith(name + "_"):   # H3 视频测试出 mp4
                 continue
             m = re.search(r"_(e?)(\d{6})_(\d{2})_(\d{14})(?:_(\d+))?", fn[len(name):])
             if not m:

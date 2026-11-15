@@ -220,7 +220,8 @@
         cols.forEach(c => {
           const x = cell[c + ':' + r];
           if (x) { flat.push({ file: x.file, cap: `${c.startsWith('e') ? '第 ' + parseInt(c.slice(1)) + ' 轮' : parseInt(c) + ' 步'} · #${r + 1} ${(prompts[r] || {}).prompt || ''}` }); }
-          html += `<td>${x ? `<img loading="lazy" data-f="${flat.length - 1}" src="/file?path=${encodeURIComponent(x.file)}">` : ''}</td>`;
+          html += `<td>${x ? (/\.mp4$/i.test(x.file) ? `<video controls preload="metadata" style="width:100%" src="/file?path=${encodeURIComponent(x.file)}"></video>`
+            : `<img loading="lazy" data-f="${flat.length - 1}" src="/file?path=${encodeURIComponent(x.file)}">`) : ''}</td>`;
         });
         html += '</tr>';
       });
