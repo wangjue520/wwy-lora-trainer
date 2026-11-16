@@ -202,13 +202,14 @@
       if (!spec) { el.innerHTML = `<div data-go="model"><div class="k">MODEL</div><div class="v bad">未选择底模</div><div class="s">先到「模型设置」选择 Anima 或 Krea 2</div></div>`; P.bindSummary(); return; }
       const c = App.cur(), p = App.params();
       const missing = spec.slots.filter(s => s.required && !c.models[s.key]).map(s => s.label);
-      try { estimate = (await api('dataset.stats', { params: p, model_type: App.draft.model_type })).estimate; } catch (e) { estimate = null; }
+      let media = 'image';
+      try { const r = await api('dataset.stats', { params: p, model_type: App.draft.model_type }); estimate = r.estimate; media = r.media; } catch (e) { estimate = null; }
       const lr = Number(p.learning_rate);
       const cell = (go, k, v, s, bad) => `<div data-go="${go}"><div class="k">${k}</div><div class="v ${bad ? 'bad' : ''}" title="${esc(v)}">${esc(v)}</div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`;
       el.innerHTML =
         cell('model', 'MODEL · 底模', spec.label, spec.engine) +
         cell('model', 'CHECKPOINT · 主模型', c.models.dit ? App.base(c.models.dit) : '未选择', missing.length ? '缺少：' + missing.join('、') : '模型文件齐全', missing.length > 0) +
-        cell('params', 'DATASET · 训练集', estimate && estimate.images ? `${estimate.images} 张` : '未设置', p.dataset_dir || '到高级参数里选择', !(estimate && estimate.images)) +
+        cell('params', 'DATASET · 训练集', estimate && estimate.images ? `${estimate.images} ${media === 'video' ? '段视频' : '张'}` : '未设置', p.dataset_dir || '到高级参数里选择', !(estimate && estimate.images)) +
         cell('params', 'STEPS · 总步数', estimate ? String(estimate.total_steps) : '—', estimate ? `${estimate.epochs} 轮 × ${estimate.steps_per_epoch} 步` : '') +
         cell('params', 'NETWORK', `dim ${p.network_dim}` + (p.network_alpha != null ? ` / α ${p.network_alpha}` : ''),
           `批量 ${p.batch_size || 1} · ` + (p.resolution != null ? `分辨率 ${p.resolution === 'custom' ? p.resolution_wh : p.resolution}`
@@ -240,7 +241,11 @@
         sel = t.id;
         // 保存名称撞上了别的任务 / 上次训练的结果：后台自动加了 (1)，不会覆盖；配置里的名字也跟着改，下一次接着往后排
         if (t.renamed_from) {
-          App.setParam('output_name', t.params.output_name); P.outHint(); P.renderSummary();
+          // 等返回时可能已经切到别的底模了：只改发起入队的那个底模的配置，不能写进当前选中的底模
+          const own = App.draft.by_model[spec.id];
+          if (App.spec() && App.spec().id === spec.id) App.setParam('output_name', t.params.output_name);
+          else if (own && own.params) { own.params.output_name = t.params.output_name; App.saveDraft(); }
+          P.outHint(); P.renderSummary();
           App.toast(`「${t.renamed_from}」已经有训练结果了，这次保存为「${t.params.output_name}」，不会覆盖`, 'ok', null, null, 8000);
         }
         App.toast(start ? `「${t.name}」已开始（前面有任务会先排队）` : `「${t.name}」已加入队列`, 'ok');
