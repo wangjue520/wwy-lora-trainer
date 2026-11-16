@@ -716,3 +716,28 @@
 }
 :root[data-ui-theme="terminal"] .spec-engine .eng-extra { display: inline-flex; gap: 8px; align-items: center; }
 :root[data-ui-theme="terminal"] .spec-engine .eng-extra[hidden] { display: none; }
+/* 触发词窗口的标签：没选的不再整体半透明（百分比会看不清），改成虚线边框 + 次要文字色；选中 = 黄 */
+:root[data-ui-theme="terminal"] .trig-chip { opacity: 1; color: var(--ef-ink-2); border: 1px dashed var(--ef-ink-2); }
+:root[data-ui-theme="terminal"] .trig-chip em { color: var(--ef-ink-2); }
+:root[data-ui-theme="terminal"] .trig-chip:hover { color: var(--ef-ink); border-color: var(--ef-ink); }
+:root[data-ui-theme="terminal"] .trig-chip.on { color: var(--ef-on-signal); border: 1px solid var(--ef-on-signal); }
+:root[data-ui-theme="terminal"] .trig-chip.on em { color: var(--ef-on-signal); }
+:root[data-ui-theme="terminal"] .trig-chips.pruned .trig-chip.on { color: var(--ef-ink); border: 1px solid var(--ef-ink); }
+:root[data-ui-theme="terminal"] .trig-chips.pruned .trig-chip.on em { color: var(--ef-ink); }
+/* 训练器的弹窗（.modal-h 标题栏）：固定深色底 + 浅色字，和侧栏一样；深色版里墨色变浅，不能再拿墨色当底 */
+:root[data-ui-theme="terminal"] .modal { background: var(--ef-panel); border: 1px solid var(--ef-rule); box-shadow: none; }
+:root[data-ui-theme="terminal"] .modal-h { background: var(--ef-bar); color: #ededed; border-bottom: 0; }
+:root[data-ui-theme="terminal"] .modal-h b { font: 800 16px var(--ef-ui); letter-spacing: .01em; }
+:root[data-ui-theme="terminal"] .modal-h .x { color: #bdbdb9; }
+:root[data-ui-theme="terminal"] .modal-h .x:hover { color: var(--ef-signal); }
+:root[data-ui-theme="terminal"] .modal-b { color: var(--ef-ink); }
+:root[data-ui-theme="terminal"] .modal-f { border-top-color: var(--ef-rule); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .modal-h { background: #0d0d0d; border-bottom: 1px solid var(--ef-rule); }
+/* 其余用「墨色当底 + 浅色字」的训练器元素：固定深色底，深浅两套都一样能看清 */
+:root[data-ui-theme="terminal"] :is(#tip, .jd) { background: var(--ef-bar); color: #e6e6e3; box-shadow: none; }
+:root[data-ui-theme="terminal"] :is(.q:hover, .badge.k, .btn-dark) { background: var(--ef-bar); color: var(--ef-signal); border-color: var(--ef-bar); }
+/* 勾选方块（.sw）：勾上 = 墨色底 + 黄勾；深色版 = 黄底 + 深色勾 */
+:root[data-ui-theme="terminal"] .sw i { border-color: var(--ef-ink-2); background: var(--ef-panel); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .sw input:checked + i { background: var(--ef-signal); border-color: var(--ef-signal); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .sw input:checked + i::after { border-color: var(--ef-on-signal); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] :is(#tip, .jd) { background: #2a2a28; border: 1px solid var(--ef-rule); }
