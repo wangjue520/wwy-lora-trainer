@@ -671,3 +671,48 @@
 :root[data-ui-theme="terminal"] :is(.mode-card, .preset).on { background: var(--ef-mark); border-color: var(--ef-ink); color: var(--ef-ink); box-shadow: inset 4px 0 0 var(--ef-ink); }
 :root[data-ui-theme="terminal"] :is(.mode-card, .preset).on span { color: var(--ef-ink); }
 :root[data-ui-theme="terminal"] :is(.mode-card, .preset).rec::after { font: 600 9.5px var(--ef-ui); font-stretch: 112%; background: var(--ef-ink); color: var(--ef-on-ink); padding: 1px 6px; }
+
+/* 开关（训练器用的是开关，不是启动器那种勾选方块）：关 = 空轨道、滑块在左；开 = 黄轨道、深色滑块在右。
+   深浅两套都这么画：以前深色版开着时轨道和滑块都是浅色，看起来就是一整块白 */
+:root[data-ui-theme="terminal"] .chk-row i {
+  width: 36px; height: 20px; border: 1.5px solid var(--ef-ink-2); background: var(--ef-panel);
+  transition: background-color .15s, border-color .15s;
+}
+:root[data-ui-theme="terminal"] .chk-row i::after {
+  left: 2px; top: 2px; width: 13px; height: 13px; border: 0; background: var(--ef-ink-2); transform: none;
+  transition: left .15s var(--ef-snap), background-color .15s;
+}
+:root[data-ui-theme="terminal"] .chk-row:hover i { border-color: var(--ef-ink); }
+:root[data-ui-theme="terminal"] .chk-row:hover i::after { background: var(--ef-ink); }
+:root[data-ui-theme="terminal"] .chk-row input:checked + i { background: var(--ef-signal); border-color: var(--ef-on-signal); }
+:root[data-ui-theme="terminal"] .chk-row input:checked + i::after { left: 18px; background: var(--ef-on-signal); border: 0; }
+:root[data-ui-theme="terminal"] .chk-row.big i { width: 48px; height: 26px; }
+:root[data-ui-theme="terminal"] .chk-row.big i::after { width: 18px; height: 18px; }
+:root[data-ui-theme="terminal"] .chk-row.big input:checked + i::after { left: 25px; }
+:root[data-ui-theme="terminal"] .chk-row input:disabled + i { opacity: .45; }
+
+/* 高级参数 · 训练长度：「总步数」是结果，固定深色底（深色版里墨色变浅了，不能再用墨色当底） */
+:root[data-ui-theme="terminal"] .steps-calc .total { background: var(--ef-bar); }
+:root[data-ui-theme="terminal"] .steps-calc .total .k { color: #d6d6d2; }
+:root[data-ui-theme="terminal"] .steps-calc .total .en { color: #a8a8a4; }
+:root[data-ui-theme="terminal"] .steps-calc .total .v,
+:root[data-ui-theme="terminal"] .steps-calc .total input.v { color: var(--ef-signal); }
+/* 轨道里空着的一侧写「关 / 开」，一眼认出是开关 */
+:root[data-ui-theme="terminal"] .chk-row i { width: 40px; }
+:root[data-ui-theme="terminal"] .chk-row i::before {
+  content: "关"; position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  font: 700 10px/1 var(--ef-ui); color: var(--ef-ink-2); pointer-events: none;
+}
+:root[data-ui-theme="terminal"] .chk-row input:checked + i::before { content: "开"; right: auto; left: 5px; color: var(--ef-on-signal); }
+:root[data-ui-theme="terminal"] .chk-row input:checked + i::after { left: 22px; }
+:root[data-ui-theme="terminal"] .chk-row.big i { width: 52px; }
+:root[data-ui-theme="terminal"] .chk-row.big i::before { font-size: 12px; right: 7px; }
+:root[data-ui-theme="terminal"] .chk-row.big input:checked + i::before { left: 7px; }
+:root[data-ui-theme="terminal"] .chk-row.big input:checked + i::after { left: 29px; }
+/* 模型设置 · 训练引擎一行 */
+:root[data-ui-theme="terminal"] .spec-engine .eng-one {
+  font: 600 10.5px var(--ef-ui); font-stretch: 125%; letter-spacing: .1em; text-transform: uppercase; color: var(--ef-ink);
+  padding: 3px calc(8px + 5px) 3px 9px; background: linear-gradient(-45deg, transparent 5px, var(--ef-chip) 5.5px); white-space: nowrap;
+}
+:root[data-ui-theme="terminal"] .spec-engine .eng-extra { display: inline-flex; gap: 8px; align-items: center; }
+:root[data-ui-theme="terminal"] .spec-engine .eng-extra[hidden] { display: none; }

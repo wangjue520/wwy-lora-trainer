@@ -52,12 +52,30 @@
         c.onclick = () => { if (App.draft.model_type !== s.id) App.setModelType(s.id); };
         el.append(c);
       });
+      // 列表下面固定一行「训练引擎」：同一个底模有几种练法（引擎 / H3 的视频 · 单帧）时在这里切换；
+      // 只有一个引擎的也写出来用的是哪个，免得找不到在哪选
       const eng = $('#spec-engine'), list = cur ? App.state.specs.filter(x => x.family === cur.family) : [];
-      eng.hidden = list.length < 2;
-      if (list.length < 2) return;
-      eng.innerHTML = `<span>${esc(cur.switch_label || '训练引擎')}</span><div class="seg">${list.map(x => `<button data-v="${esc(x.id)}" class="${x.id === cur.id ? 'on' : ''}">${esc(x.engine_label)}</button>`).join('')}</div>
-        <span class="muted">${esc(cur.engine_note || '')}</span>`;
-      App.$$('button', eng).forEach(b => b.onclick = () => { if (b.dataset.v !== cur.id) App.setModelType(b.dataset.v, true); });
+      eng.hidden = !cur;
+      if (!cur) return;
+      const EXTRA = { diffsynth: /diffsynth/i, 'ai-toolkit': /ai toolkit|ai-toolkit/i };
+      const extra = Object.keys(EXTRA).find(k => EXTRA[k].test(cur.engine));
+      const engRow = list.length > 1
+        ? `<span>${esc(cur.switch_label || '训练引擎')}</span><div class="seg">${list.map(x => `<button data-v="${esc(x.id)}" class="${x.id === cur.id ? 'on' : ''}">${esc(x.engine_label)}</button>`).join('')}</div>`
+        : `<span>训练引擎</span><span class="eng-one">${esc(cur.engine)}</span>`;
+      const note = cur.engine_note || (list.length > 1 ? '' : `${cur.label} 只能用这一个引擎训练（训练器按底模自动选好，不用手动选）。`);
+      eng.innerHTML = `${engRow}${list.length > 1 && cur.switch_label && cur.switch_label !== '训练引擎' ? `<span class="eng-one" title="训练引擎">${esc(cur.engine)}</span>` : ''}
+        <span class="muted">${esc(note)}</span><span class="eng-extra" hidden></span>`;
+      App.$$('.seg button', eng).forEach(b => b.onclick = () => { if (b.dataset.v !== cur.id) App.setModelType(b.dataset.v, true); });
+      if (extra) {   // DiffSynth-Studio / AI Toolkit 是可选引擎：没装的话直接给安装入口
+        api('engines.extra').then(st => {
+          const e = st[extra], box = $('.eng-extra', eng);
+          if (!e || !box || App.spec() !== cur) return;
+          box.hidden = false;
+          box.innerHTML = e.installed ? `<span class="badge">已安装</span>`
+            : `<span class="badge y">还没安装（约 ${e.size_gb} GB）</span><button class="btn btn-sm" data-go-eng>去训练器设置安装</button>`;
+          const b = $('[data-go-eng]', box); if (b) b.onclick = () => App.go('settings');
+        }).catch(() => {});
+      }
     },
 
     async pollScan() {

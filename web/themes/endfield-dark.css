@@ -146,3 +146,8 @@
 :root[data-ui-theme="terminal"][data-ui-tone="dark"] .restart-bar .btn { --fill: var(--ef-on-signal); color: var(--ef-signal); }
 :root[data-ui-theme="terminal"][data-ui-tone="dark"] :is(.badge.y, .chip.first, .trig-chip.on, .btn-primary) { border-color: var(--ef-on-signal); }
 :root[data-ui-theme="terminal"][data-ui-tone="dark"] .spec-row.on .sr-eng { background: linear-gradient(-45deg, transparent 5px, var(--ef-chip) 5.5px); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .chk-row i { border-color: var(--ef-ink-2); background: var(--input-bg); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .chk-row input:checked + i { background: var(--ef-signal); border-color: var(--ef-signal); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .steps-calc .total { border-left: 1px solid var(--ef-rule); }
+/* 选中的底模那一行：垫的黄在深色里只有 20%，灰色说明字不够清楚，改用正文颜色 */
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .spec-row.on :is(.sr-sub, .sr-eng) { color: var(--ef-ink); }
