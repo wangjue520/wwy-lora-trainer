@@ -23,7 +23,7 @@ EXTRA = {
                   "check": "import diffsynth, peft; print('ok')", "size_gb": 4.5},
     "ai-toolkit": {"label": "AI Toolkit（ostris）", "repo": "https://github.com/ostris/ai-toolkit", "branch": "main",
                    "dir": os.path.join(paths.ENGINES, "ai-toolkit"),
-                   "desc": "ostris 的训练框架：LTX-2 / 2.3、FLUX.2 Klein、Qwen-Image-2.1、MiniMax H3 等（备用引擎）。",
+                   "desc": "ostris 的训练框架：FLUX.2 Klein、Qwen-Image-2.1、MiniMax H3 等（备用引擎）。",
                    "pip": [["-r", "{relaxed}"]], "check": "from jobs import ExtensionJob; print('ok')", "size_gb": 6.0, "torch_audio": True,
                    # 上游钉死的几个版本没有 Python 3.13 的安装包（scipy 1.12 要现场编译会失败）或和 torch 2.11 对不上：放宽成「不低于」
                    "requirements": ["requirements_base.txt", "requirements.txt"],
