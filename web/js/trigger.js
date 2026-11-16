@@ -59,7 +59,7 @@
     let r = null;
     const body = h(`<div class="trig">
       <div class="trig-ai"><button class="btn btn-sm btn-primary" data-ai>✦ AI 自动整理</button>
-        <span class="hint" data-ai-msg style="margin:0">让大模型看整个训练集的标签，判断主触发词、角色特征、服装和标法，结果填到下面，确认后再点「应用」</span></div>
+        <span class="hint" data-ai-msg style="margin:0">让大模型看整个训练集的标签，判断主触发词、角色特征、服装和标法，结果填到下面，确认后再点「应用」<br><span data-ai-api class="muted"></span></span></div>
       <div class="trig-row"><label>选法</label><div class="seg" data-mode><button data-v="freq">出现最多（按比例自动选）</button><button data-v="typical">一张典型图片</button></div></div>
       <div class="hint" data-kind style="margin:0"></div>
       <div class="trig-row"><label>主触发词</label><div><input type="text" data-main style="width:100%" placeholder="角色名，例如 hatsune miku"><div class="trig-cands" data-cands></div></div></div>
@@ -128,6 +128,15 @@
       $b('[data-kind]').textContent = r.kind === 'style' ? '看起来是画风训练集（没有统一的角色），默认只用主触发词；需要的话可以点下面的标签加上' : '看起来是人物训练集';
       render();
     };
+    // 用的是「训练器设置 → AI 设置」的 API（和报错诊断共用）：窗口里写明是哪个，没填 Key 给入口
+    api('diag.info').then(d => {
+      const el = $b('[data-ai-api]'); if (!el || !d) return;
+      const a = d.ai || {};
+      const pv = (a.providers || []).find(p => p.id === a.provider) || {};
+      if (a.has_key) { el.textContent = `用「训练器设置 → AI 设置」的 API（${pv.name || pv.label || a.provider} · ${a.model || pv.model || '默认模型'}），和报错诊断共用`; return; }
+      el.innerHTML = '「训练器设置 → AI 设置」还没填 API Key（和报错诊断共用一个），不填也能用本地模型 / 规则整理。 <a data-go-ai style="cursor:pointer;text-decoration:underline">去填</a>';
+      el.querySelector('[data-go-ai]').onclick = () => { const mk = body.closest('.modal-mask'); if (mk) mk.querySelector('.x').click(); App.go('settings'); setTimeout(() => { const c = document.getElementById('st-diag-card'); if (c) c.scrollIntoView({ block: 'center' }); }, 300); };
+    }).catch(() => {});
     // AI 自动整理：后台作业，结果填进窗口；拒答 / 出错时后台依次换模型，最后退回规则整理（app/trigger_ai.py）
     $b('[data-ai]').onclick = async () => {
       const btn = $b('[data-ai]'), msg = $b('[data-ai-msg]');
@@ -142,8 +151,9 @@
         j = await api('jobs.get', { id, log: 3 }).catch(() => null);
         if (!j) continue;
         if (j.status !== 'running') break;
-        const last = (j.log || []).filter(Boolean).pop();
-        if (last) msg.textContent = last.replace(/^\d\d:\d\d:\d\d /, '');
+        // 只显示「正在问哪个模型 / 为什么换下一个」，模型加载的原始日志不显示
+        const last = (j.log || []).map(x => x.replace(/^\d\d:\d\d:\d\d /, '').trim()).filter(x => /^问 |拒答|出错|没给出|用规则/.test(x)).pop();
+        if (last) msg.textContent = last + (/^问 本地/.test(last) ? '（第一次要加载模型，约 1～2 分钟）' : '');
       }
       btn.disabled = false;
       if (j.status !== 'done' || !j.result) { msg.textContent = 'AI 整理失败：' + (j.error || ''); return; }
@@ -159,7 +169,7 @@
       st.prune = a.prune && (a.prune.features || a.prune.outfit) ? Object.assign({}, a.prune) : null;
       const kind = { character: '人物', style: '画风', concept: '概念' }[a.kind] || a.kind;
       msg.innerHTML = `<b>${esc(a.rule ? '已用规则整理' : 'AI 整理完成')}</b>（${esc(a.engine)} · 判断为${esc(kind)}训练集）：${esc(a.reason || '')}`
-        + ((a.notes || []).length ? `<br><span class="muted">${a.notes.map(esc).join('；')}</span>` : '') + '<br>确认没问题再点「应用到全部标签」。';
+        + ((a.notes || []).length ? `<br><span class="muted">${a.notes.map(esc).join('；')}</span>` : '') + '<br>标法默认「全标」（标签都保留）；要删标在下面「标法」里切换。确认没问题再点「应用到全部标签」。';
       $b('[data-kind]').textContent = a.kind === 'character' ? '看起来是人物训练集' : `看起来是${kind}训练集，默认只用主触发词`;
       render();
     };

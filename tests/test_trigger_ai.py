@@ -50,7 +50,13 @@ class TriggerAiTest(unittest.TestCase):
         self.assertEqual(r["main"], "tangtang (arknights)")              # 换回训练集里的写法
         self.assertEqual([x["tag"] for x in r["features"]], ["animal ears", "black hair"])   # 训练集里没有的 wings 去掉
         self.assertEqual([x["tag"] for x in r["outfit"]], ["gloves", "shorts"])
-        self.assertTrue(r["prune"]["features"])
+        self.assertEqual(r["prune"], {"features": False, "outfit": False})   # 默认全标，AI 建议删标也不采纳
+
+    def test_prompt_has_type_and_cooccurrence(self):
+        rows, n, meta = trigger_ai.stats(self.d)
+        p, _ = trigger_ai.build_prompt(rows, n, meta, [])
+        self.assertIn("gloves |", p)
+        self.assertRegex(p, r"shorts \| 3 \(75%\) \| .* \| outfit \| .*with gloves: 100%")   # 短裤都和最常见的手套一起出现
 
     def test_bad_answer(self):
         with self.assertRaises(trigger_ai.NoAnswer):
@@ -73,11 +79,30 @@ class TriggerAiTest(unittest.TestCase):
                 raise tagging.Refused("模型拒答：I'm sorry")
             return GOOD
         trigger_ai.ask_api = api
-        trigger_ai.ask_diag = lambda p: (_ for _ in ()).throw(AssertionError("不该走到这里"))
-        r = trigger_ai.run(QuietJob("t", "t"), self.d, api={"base_url": "http://x", "model": "m"}, allow_local=False)
+        import aiconf
+        orig = aiconf.resolve
+        aiconf.resolve = lambda *a: None   # 没填 AI 设置：只有反推页的 API
+        try:
+            r = trigger_ai.run(QuietJob("t", "t"), self.d, api={"base_url": "http://x", "model": "m", "api_key": "k"}, allow_local=False)
+        finally:
+            aiconf.resolve = orig
         self.assertEqual(seen, [True, False])        # 先原样问，拒答后遮掉露骨标签再问
         self.assertIn("遮掉", r["engine"])
         self.assertFalse(r.get("rule"))
+
+    def test_settings_api_first(self):
+        order = []
+        trigger_ai.ask_diag = lambda p: order.append("settings") or GOOD
+        trigger_ai.ask_api = lambda cfg, p: order.append("caption") or GOOD
+        import aiconf
+        orig = aiconf.resolve
+        aiconf.resolve = lambda *a: ("openai", "http://x", "qwen-plus", "k")
+        try:
+            r = trigger_ai.run(QuietJob("t", "t"), self.d, api={"base_url": "http://y", "model": "g", "api_key": "k"}, allow_local=False)
+        finally:
+            aiconf.resolve = orig
+        self.assertEqual(order, ["settings"])          # AI 设置的 API 先问，成功就不用反推页的
+        self.assertIn("AI 设置", r["engine"])
 
     def test_all_fail_falls_back_to_rules(self):
         def refuse(*a):
@@ -89,7 +114,7 @@ class TriggerAiTest(unittest.TestCase):
         orig = aiconf.resolve
         aiconf.resolve = lambda *a: ("openai", "http://x", "m", "k")
         try:
-            r = trigger_ai.run(QuietJob("t", "t"), self.d, api={"base_url": "http://x", "model": "m"}, allow_local=True)
+            r = trigger_ai.run(QuietJob("t", "t"), self.d, api={"base_url": "http://x", "model": "m", "api_key": "k"}, allow_local=True)
         finally:
             aiconf.resolve = orig
         self.assertTrue(r["rule"])

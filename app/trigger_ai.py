@@ -3,8 +3,8 @@
 
 结果只是填进「触发词」窗口给用户确认，不直接改标签文件。
 兜底（模型拒答 / 出错 / 回答看不懂时依次往下走）：
-  1. 用户配的 API（标签反推页的 API；没配就用训练器设置里诊断用的 AI）
-  2. 同一个 API，把露骨的标签遮掉再问一次（判断触发词 / 特征 / 服装用不到这些标签）
+  1. 「训练器设置 → AI 设置」的 API（和报错诊断共用一个，和启动器同步）；它拒答 / 出错时再试反推页的 API
+  2. 拒答时同一个 API 把露骨的标签遮掉再问一次（判断触发词 / 特征 / 服装用不到这些标签）
   3. 本地 Qwen3-VL-8B abliterated（去审查版，不会拒答；正在训练时跳过，免得抢显存）
   4. 规则整理（按 D 站字典分类和出现比例，就是原来的「自动判断」）
 """
@@ -32,21 +32,29 @@ SYSTEM = ("You organize trigger words for LoRA training datasets (Danbooru-style
           "Answer with one JSON object only, no explanation outside the JSON.")
 
 PROMPT = """This is the tag statistics of a LoRA training dataset with {n} images.
-Each line: tag | images that have it (percent) | Danbooru category | Chinese meaning.
+Each line: tag | images that have it (percent) | Danbooru category | rough type (feature = body trait, outfit = clothing / accessory) | Chinese meaning{co_note}
 {hint}
 {table}
 
 Decide:
 1. "kind": "character" (one character / person, maybe in different outfits), "style" (an art style or artist; many different subjects), or "concept" (a pose, object, effect...).
 2. "main": the main trigger word. For a character use the character tag from the list if there is one (most common character tag), otherwise the hint; for style / concept make a short unique token from the hint (e.g. "xyz style"). Keep the dataset's writing style (spaces or underscores).
-3. "features": the character's own fixed appearance tags that appear in most images (hair color, hair style, eye color, animal ears, tail, horns, skin, body marks...). Only for "character"; empty otherwise.
-4. "outfit": the character's default outfit / accessories that appear together in most images. Only for "character"; leave out clothes that only appear in some images.
-5. "prune": which groups to delete from the captions so they are learned into the main trigger word. Usually {{"features": true, "outfit": false}} for a character (easy to change clothes later); {{"features": false, "outfit": false}} for style / concept.
-6. "reason": one short sentence in Chinese explaining the choice.
+3. "features": the character's own fixed body traits (hair color, hair style / length, eye color, animal ears, tail, horns, wings, skin color, scars, body marks...).
+   - Only traits that really belong to this character and appear in at least about 40% of the images.
+   - When tags contradict each other (short hair vs long hair, cat ears vs tiger ears, blue eyes vs purple eyes), keep only the one that clearly dominates; if none dominates (e.g. 50% vs 50%), keep neither.
+   - A generic tag and its specific form can both stay if both are common (animal ears + tiger ears).
+   - Do NOT include breast size, body type, expressions, poses, actions, camera / framing or background tags.
+   Only for "character"; empty otherwise.
+4. "outfit": the character's default (most common) outfit: clothes and accessories that are worn TOGETHER in the same images as one set.
+   - Use the "with" column: tags of the same outfit appear together with the main clothing item in most of their images.
+   - Leave out other outfits that only appear in some images (alternate costumes, swimsuits...).
+   - Accessories that are always there (gloves, earrings, hair ornament...) belong here if they appear in at least about 40% of the images.
+   Only for "character"; empty otherwise.
+5. "reason": one short sentence in Chinese explaining the choice (which character, why these features / this outfit).
 Only use tags that exist in the list for "features" and "outfit", copied exactly.
 
 Output format:
-{{"kind": "...", "main": "...", "features": ["..."], "outfit": ["..."], "prune": {{"features": true, "outfit": false}}, "reason": "..."}}"""
+{{"kind": "...", "main": "...", "features": ["..."], "outfit": ["..."], "reason": "..."}}"""
 
 CAT_NAME = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
 
@@ -63,27 +71,52 @@ def stats(d, ext=".txt"):
     if not n:
         raise ValueError("这个训练集还没有标签，先去「标签反推」")
     old_main = cu.norm_tag(((triggers.get(d) or {}).get("main") or ""))
-    freq = collections.Counter()
+    freq, sets = collections.Counter(), []
     for it in items:
-        tags = [t for t in cu.parse_caption(it["caption"])[0] if cu.norm_tag(t) != old_main]
-        freq.update({t: 1 for t in tags})
+        tags = {t for t in cu.parse_caption(it["caption"])[0] if cu.norm_tag(t) != old_main}
+        sets.append(tags)
+        freq.update(tags)
     info = tagdict.info([triggers._key(t) for t in freq]) if tagdict.load() else {}
-    meta = {t: ((info.get(triggers._key(t)) or {}).get("category"), (info.get(triggers._key(t)) or {}).get("zh", "")) for t in freq}
+
+    def kind(t):
+        cat = (info.get(triggers._key(t)) or {}).get("category")
+        return triggers.classify(t) if cat in (0, None) else "other"
+    kinds = {t: kind(t) for t in freq}
+    # 「同一套衣服」的线索：最常见的那件衣服（anchor）出现的图里，这件衣服 / 饰品占多少
+    clothes = [t for t, _ in freq.most_common() if kinds[t] == "outfit"]
+    anchor = clothes[0] if clothes else ""
+    with_anchor = [s for s in sets if anchor in s]
+    meta = {}
+    for t in freq:
+        co = round(sum(t in s for s in with_anchor) / freq[t] * 100) if anchor and kinds[t] == "outfit" and t != anchor else None
+        meta[t] = ((info.get(triggers._key(t)) or {}).get("category"), (info.get(triggers._key(t)) or {}).get("zh", ""), kinds[t], co)
+    meta[ANCHOR] = anchor
     return freq.most_common(), n, meta
+
+
+ANCHOR = "\x00anchor"   # meta 里存「最常见的衣服」用的键（不会和标签重名）
 
 
 def build_prompt(rows, n, meta, hints, mask=False, limit=160):
     lines, hidden = [], 0
+    anchor = meta.get(ANCHOR) or ""
     for t, c in rows:
         if mask and NSFW.search(t):
             hidden += 1
             continue
         if len(lines) >= limit:
             break
-        cat, zh = meta.get(t, (None, ""))
-        lines.append(f"{t} | {c} ({round(c / n * 100)}%) | {CAT_NAME.get(cat, '?')} | {zh or ''}")
+        m = meta.get(t, (None, "", "other", None))
+        cat, zh = m[0], m[1]
+        kind = m[2] if len(m) > 2 else "other"
+        co = m[3] if len(m) > 3 else None
+        line = f"{t} | {c} ({round(c / n * 100)}%) | {CAT_NAME.get(cat, '?')} | {kind if kind != 'other' else '-'} | {zh or ''}"
+        if co is not None:
+            line += f" | with {anchor}: {co}%"
+        lines.append(line)
     hint = f"Hint from the user (folder trigger / search tags): {', '.join(hints)}" if hints else ""
-    return PROMPT.format(n=n, hint=hint, table="\n".join(lines)), hidden
+    co_note = (f" | for clothing: how often it appears in the same image as \"{anchor}\" (the most common clothing item)") if anchor else ""
+    return PROMPT.format(n=n, hint=hint, table="\n".join(lines), co_note=co_note), hidden
 
 
 def parse_answer(text):
@@ -123,11 +156,11 @@ def clean(ans, rows, n, meta):
     feats, outfit = pick(ans.get("features")), pick(ans.get("outfit"))
     if kind != "character":
         feats, outfit = [], []
-    pr = ans.get("prune") if isinstance(ans.get("prune"), dict) else {}
     main = str(ans.get("main")).strip()
     hm = have.get(cu.norm_tag(main))
+    # 标法默认全标（作者要求）：AI 只负责挑主触发词、特征和服装，删不删标由用户在窗口里自己选
     return {"kind": kind, "main": hm[0] if hm else main, "features": feats, "outfit": outfit,
-            "prune": {"features": bool(pr.get("features")) and bool(feats), "outfit": bool(pr.get("outfit")) and bool(outfit)},
+            "prune": {"features": False, "outfit": False},
             "reason": str(ans.get("reason") or "").strip()[:200]}
 
 
@@ -194,16 +227,19 @@ def run(job, d, ext=".txt", api=None, hints=None, allow_local=True):
     hints = [h.strip() for h in (hints or []) if h and h.strip()] or triggers.crawl_tags(d)
     notes = []
     api = api or {}
+    # 主力是「训练器设置 → AI 设置」的 API（和报错诊断共用、和启动器同步）；反推页的 API 只在它拒答 / 出错时备用
     remotes = []
-    if api.get("base_url") and api.get("model"):
-        remotes.append(("反推页的 API（" + str(api.get("model")) + "）", lambda p: ask_api(api, p)))
     try:
         import aiconf
         conf = aiconf.resolve()
     except Exception:  # noqa: BLE001
         conf = None
     if conf:
-        remotes.append(("诊断用的 AI（" + conf[2] + "）", ask_diag))
+        remotes.append(("AI 设置的 API（" + conf[2] + "）", ask_diag))
+    else:
+        notes.append("「训练器设置 → AI 设置」还没填 API Key")
+    if api.get("base_url") and api.get("model") and api.get("api_key"):
+        remotes.append(("备用：反推页的 API（" + str(api.get("model")) + "）", lambda p: ask_api(api, p)))
 
     def attempt(name, fn, prompt):
         job.write(f"问 {name}…")
@@ -232,8 +268,6 @@ def run(job, d, ext=".txt", api=None, hints=None, allow_local=True):
             r = attempt(name + "（遮掉 " + str(hidden) + " 个露骨标签）", fn, masked)
             if r:
                 return r
-    if not remotes:
-        notes.append("没有配置 API（标签反推页的 API，或训练器设置里诊断用的 AI）")
     if allow_local:
         r = attempt("本地 Qwen3-VL-8B abliterated", lambda p: ask_local(job, p), full)
         if r:
@@ -245,5 +279,5 @@ def run(job, d, ext=".txt", api=None, hints=None, allow_local=True):
     a = triggers.analyze(d, ext, hints=hints, auto=True)
     style = a["kind"] == "style"
     return {"kind": a["kind"], "main": a["main"], "features": [] if style else a["features"], "outfit": [] if style else a["outfit"],
-            "prune": {"features": False, "outfit": False} if style else {"features": True, "outfit": False},
+            "prune": {"features": False, "outfit": False},   # 默认全标
             "reason": "AI 都没给出结果，用的是规则判断（按 D 站字典分类和出现比例）", "engine": "规则整理", "notes": notes, "rule": True}

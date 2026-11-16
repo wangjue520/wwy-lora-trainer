@@ -140,9 +140,15 @@
 :root[data-ui-theme="terminal"][data-ui-tone="dark"] :is(.out-detail, #diag-drawer) { border-left-color: var(--ef-rule); }
 
 /* ============ 训练器自己的元素：黄底上一律配深色字（训练器旧样式里写的是 var(--ink)，深色版里墨色变浅了） ============ */
-:root[data-ui-theme="terminal"][data-ui-tone="dark"] :is(.brand-logo, .ver-new, #sidebar .status-pill[data-state="running"], .restart-bar,
+/* 注意：:is() 的优先级按里面最高的那个算，混进带 id 的选择器会让整条规则压过别处（删标时划掉的标签就被染成了深色字），所以 id 的单独写 */
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] :is(.brand-logo, .ver-new, .restart-bar,
   .field.key > label > span:first-child, .key-chip, .btn-primary, .badge.y, .tag-list > div.on, .chip.first, .ac > div.on, .ac > div:hover,
   .picker-list > div.on, .trig-chip.on, .mp-row:hover, .mp-row.hi, .seg button.on, .cat-item.active, .nav-item.active) { color: var(--ef-on-signal); }
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] #sidebar .status-pill[data-state="running"] { color: var(--ef-on-signal); }
+/* 删标时被划掉的那组（选中但会从标签里删掉）：不垫黄，正文色 + 删除线，深色版同样看得清 */
+/* （启动器那条「.chip.on 里面的字一律深色」是按黄底写的，这里不垫黄，要压过它） */
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .trig-chips.pruned .trig-chip.on,
+:root[data-ui-theme="terminal"][data-ui-tone="dark"] .trig-chips.pruned .trig-chip.on * { color: var(--ef-ink); }
 :root[data-ui-theme="terminal"][data-ui-tone="dark"] .restart-bar .btn { --fill: var(--ef-on-signal); color: var(--ef-signal); }
 :root[data-ui-theme="terminal"][data-ui-tone="dark"] :is(.badge.y, .chip.first, .trig-chip.on, .btn-primary) { border-color: var(--ef-on-signal); }
 :root[data-ui-theme="terminal"][data-ui-tone="dark"] .spec-row.on .sr-eng { background: linear-gradient(-45deg, transparent 5px, var(--ef-chip) 5.5px); }
