@@ -1,11 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-ui-theme="terminal">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>WWY LoRA 训练器</title>
 <link rel="stylesheet" href="fonts/fonts.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="themes/endfield.css">
+<link rel="stylesheet" href="themes/endfield-dark.css">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -115,7 +117,10 @@
       <section class="page" id="page-model">
         <div class="card">
           <div class="card-title">选择要训练的底模<span class="card-title-hint">选择后会自动从电脑里的 WebUI / ComfyUI / 共享模型库找到对应的模型文件</span></div>
-          <div class="spec-cards" id="spec-cards"></div>
+          <div class="spec-picker">
+            <div class="spec-cats" id="spec-cats"></div>
+            <div class="spec-list" id="spec-cards"></div>
+          </div>
           <div class="row spec-engine" id="spec-engine" hidden></div>
         </div>
         <div class="card">
@@ -474,6 +479,7 @@
 <script src="js/sample.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/diagnose.js"></script>
+<script src="js/endfield.js"></script>
 <script>App.boot();</script>
 </body>
 </html>

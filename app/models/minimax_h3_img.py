@@ -17,6 +17,7 @@ ADAPTER = "ostris/minimax_h3_training_adapter/minimax_h3_image_training_adapter_
 
 class MiniMaxH3Img(ModelSpec):
     id = "minimax_h3_img"
+    category = ("general", "edit")
     label = "MiniMax H3 Image"
     subtitle = "H3 图像模型 · 6 步蒸馏 · 文生图 / 参考图编辑 · AI Toolkit"
     engine = "AI Toolkit"

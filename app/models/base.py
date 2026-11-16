@@ -82,6 +82,8 @@ class ModelSpec:
     linux_only = False      # 训练引擎只能在 Linux 上跑：Windows 下界面不列出
     switch_label = "训练引擎"  # 同 family 多个规格时切换栏的标题（H3 用来切「视频 / 图像」，叫「训练类型」）
     media = "image"         # 训练集里的样本：image 图片 / video 视频 / both 两种都行
+    # 模型设置页左边的分类（可以属于几类）：anime 二次元 / general 通用写实 / edit 图像编辑 / video 视频
+    category = ("general",)
     control = ""            # 需要「原图」配对文件夹：""（不需要）/ "edit"（编辑模型：原图 → 目标图）
     # 主模型下拉框的分组：[variant 值, 组名, 选中这一组的模型时显示的提示]
     variant_groups = [
@@ -193,7 +195,8 @@ class ModelSpec:
                 "params": params, "presets": self.vram_presets(), "sample_defaults": self.sample_defaults,
                 "adv_order": ADV_ORDER, "resume": self.resume, "variant_groups": self.variant_groups,
                 "family": self.family or self.id, "engine_label": self.engine_label or self.engine, "engine_note": self.engine_note,
-                "switch_label": self.switch_label, "media": self.media, "control": self.control}
+                "switch_label": self.switch_label, "media": self.media, "control": self.control,
+                "category": list(self.category)}
 
 
 ADV_ORDER = ["训练细节", "标签处理", "数据增强", "分桶", "精度与保存", "时间步 / 噪声", "显存 / 速度", "LoRA 结构", "分层学习率",

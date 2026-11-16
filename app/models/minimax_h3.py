@@ -39,6 +39,7 @@ class _H3Base(ModelSpec):
     engine = "musubi-tuner"
     caption_style = "natural"
     family = "minimax_h3"
+    category = ("video",)
     switch_label = "训练类型"
     label = "MiniMax H3"
     one_frame = False

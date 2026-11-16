@@ -45,6 +45,7 @@ def family(item):
 
 class SDXL(Anima):
     id = "sdxl"
+    category = ("anime", "general")
     label = "SDXL"
     subtitle = "Illustrious / NoobAI / Pony 等 · 单文件大模型 · sd-scripts"
     engine = "sd-scripts"

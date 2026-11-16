@@ -20,6 +20,7 @@ MAX_SWAP = 28
 
 class ZImage(ModelSpec):
     id = "zimage"
+    category = ("general",)
     label = "Z-Image"
     subtitle = "通义 6B · Qwen3-4B 文本编码器 · 写实 / 中英文字 · musubi-tuner"
     engine = "musubi-tuner"

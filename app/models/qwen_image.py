@@ -252,6 +252,7 @@ class _QwenBase(ModelSpec):
 
 class QwenImage(_QwenBase):
     id = "qwen_image"
+    category = ("general",)
     label = "Qwen-Image"
     subtitle = "千问生图 20B · Qwen2.5-VL 文本编码器 · musubi-tuner"
     family = "qwen_image"
@@ -282,6 +283,7 @@ class QwenImage(_QwenBase):
 
 class QwenImageEdit(_QwenBase):
     id = "qwen_image_edit"
+    category = ("edit",)
     label = "Qwen-Image-Edit"
     subtitle = "千问编辑 20B · Edit / 2509 / 2511 · 原图 → 目标图 · musubi-tuner"
     family = "qwen_image_edit"

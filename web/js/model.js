@@ -28,19 +28,31 @@
     hide() { clearTimeout(scanTimer); },
 
     renderSpecs() {
-      const el = $('#spec-cards'); el.innerHTML = '';
-      const fams = [];   // 同一个底模的不同训练引擎（spec.family 相同）合成一张卡片
+      const el = $('#spec-cards'), catsEl = $('#spec-cats'); el.innerHTML = '';
+      const fams = [];   // 同一个底模的不同训练引擎（spec.family 相同）合成一行
       App.state.specs.forEach(s => { const f = fams.find(x => x[0].family === s.family); f ? f.push(s) : fams.push([s]); });
-      fams.forEach(list => {
+      const cur = App.spec();
+      // 左边分类：一个底模可以属于几类；默认停在当前底模所在的第一类
+      const CATS = [['all', '全部', 'All'], ['anime', '二次元', 'Anime'], ['general', '通用 / 写实', 'General'], ['edit', '图像编辑', 'Edit'], ['video', '视频', 'Video']];
+      const inCat = (list, c) => c === 'all' || list.some(s => (s.category || []).includes(c));
+      if (!P.cat || !CATS.some(c => c[0] === P.cat)) P.cat = cur ? ((cur.category || [])[0] || 'all') : 'all';
+      catsEl.innerHTML = CATS.map(([k, zh, en]) => {
+        const n = fams.filter(l => inCat(l, k)).length;
+        return n ? `<button class="cat-item ${k === P.cat ? 'active' : ''}" data-cat="${k}"><span>${zh}<i>${en}</i></span><em>${String(n).padStart(2, '0')}</em></button>` : '';
+      }).join('');
+      App.$$('[data-cat]', catsEl).forEach(b => b.onclick = () => { P.cat = b.dataset.cat; P.renderSpecs(); });
+      const ENG = /\s*·\s*(sd-scripts|musubi-tuner|DiffSynth(-Studio)?|AI Toolkit)\s*$/i;   // 副标题末尾的引擎名，右边单独显示了
+      fams.filter(l => inCat(l, P.cat)).forEach(list => {
         const last = (App.draft.last_engine || {})[list[0].family];
         const s = list.find(x => x.id === App.draft.model_type) || list.find(x => x.id === last) || list[0], on = App.draft.model_type === s.id;
-        const c = h(`<div class="spec-card ${on ? 'on' : ''}"><div class="sc-eng">${esc(s.engine.toUpperCase())}</div>
-          <div class="sc-name">${esc(s.label)}</div><div class="sc-sub">${esc(s.subtitle)}</div><i class="sc-mark"></i></div>`);
+        const c = h(`<button class="spec-row ${on ? 'on' : ''}" type="button">
+          <span class="sr-main"><b class="sr-name">${esc(s.label)}</b><span class="sr-sub">${esc(s.subtitle.replace(ENG, ''))}</span></span>
+          <span class="sr-eng">${esc(list.length > 1 ? list.map(x => x.engine).filter((v, i, a) => a.indexOf(v) === i).join(' / ') : s.engine)}</span>
+          <span class="sr-mark">${on ? '当前' : ''}</span></button>`);
         c.onclick = () => { if (App.draft.model_type !== s.id) App.setModelType(s.id); };
         el.append(c);
       });
-      el.append(h('<div class="spec-card more">更多底模 · 敬请期待</div>'));
-      const cur = App.spec(), eng = $('#spec-engine'), list = cur ? App.state.specs.filter(x => x.family === cur.family) : [];
+      const eng = $('#spec-engine'), list = cur ? App.state.specs.filter(x => x.family === cur.family) : [];
       eng.hidden = list.length < 2;
       if (list.length < 2) return;
       eng.innerHTML = `<span>${esc(cur.switch_label || '训练引擎')}</span><div class="seg">${list.map(x => `<button data-v="${esc(x.id)}" class="${x.id === cur.id ? 'on' : ''}">${esc(x.engine_label)}</button>`).join('')}</div>
@@ -116,7 +128,7 @@
             + cands.filter(x => !x.variant).map(opt).join('')
           : cands.map(opt).join('');
         const box = h(`<div class="slot"><div class="slot-head"><b>${esc(s.label)}</b>${s.required ? '' : '<span class="badge">可选</span>'}${cands.length > 1 ? `<span class="badge">找到 ${cands.length} 个可用的</span>` : ''}
-          <span class="muted" style="font-size:11.5px">${esc(s.help || '')}</span><span class="slot-state"></span></div>
+          <span class="slot-state"></span><span class="muted slot-help">${esc(s.help || '')}</span></div>
           <div class="row">${grouped ? '<div class="grow" data-mp></div>' : `<select class="grow">${s.required ? '' : '<option value="">（不使用）</option>'}${!inList && curPath ? `<option value="${esc(curPath)}" selected>自选：${esc(curPath)}</option>` : ''}${optsHtml}${!cands.length && !curPath ? '<option value="">没有找到匹配的文件</option>' : ''}</select>`}
           <button class="btn" data-pick>自选文件…</button><button class="btn" data-open title="在资源管理器中显示">📁</button></div>
           <div class="hint" data-path></div><div class="row" data-dl style="margin-top:8px;flex-wrap:wrap"></div></div>`);

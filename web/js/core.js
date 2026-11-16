@@ -85,7 +85,7 @@
       return r;
     },
 
-    applyTheme(t) { document.documentElement.dataset.theme = t === 'dark' ? 'dark' : 'light'; },
+    applyTheme(t) { const d = t === 'dark'; document.documentElement.dataset.theme = d ? 'dark' : 'light'; document.documentElement.dataset.uiTone = d ? 'dark' : 'light'; },
 
     go(page) {
       if (!PAGES[page]) return;

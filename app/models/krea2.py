@@ -31,6 +31,7 @@ MUSUBI_SRC = os.path.join(paths.MUSUBI, "src", "musubi_tuner")
 
 class Krea2(ModelSpec):
     id = "krea2"
+    category = ("general",)
     label = "Krea 2"
     subtitle = "写实 / 通用 12B · Qwen3-VL 文本编码器 · musubi-tuner"
     engine = "musubi-tuner"

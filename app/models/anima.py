@@ -32,6 +32,7 @@ HF = "circlestone-labs/Anima"
 
 class Anima(ModelSpec):
     id = "anima"
+    category = ("anime",)
     label = "Anima"
     subtitle = "二次元 2B · Qwen3 文本编码器 · sd-scripts"
     engine = "sd-scripts"

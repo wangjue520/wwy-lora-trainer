@@ -30,6 +30,7 @@ def _shards(first):
 
 class QwenImage21(ModelSpec):
     id = "qwen_image21"
+    category = ("general", "edit")
     label = "Qwen-Image-2.1"
     subtitle = "千问 2.1 · 7B · 生图 + 编辑同一个模型 · DiffSynth-Studio"
     engine = "DiffSynth"

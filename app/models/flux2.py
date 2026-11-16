@@ -35,6 +35,7 @@ def version_of(path, info=None):
 
 class Flux2(ModelSpec):
     id = "flux2"
+    category = ("general",)
     label = "FLUX.2 Klein"
     subtitle = "BFL FLUX.2 Klein 4B / 9B · Qwen3 文本编码器 · 可带参考图 · musubi-tuner"
     engine = "musubi-tuner"

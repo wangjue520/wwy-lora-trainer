@@ -25,6 +25,7 @@ _ANIMA_ONLY = ("qwen_image_vae_2d", "vae_chunk_size", "vae_disable_cache", "self
 
 class Moss(Anima):
     id = "moss"
+    category = ("general",)
     label = "MOSS-Image"
     subtitle = "5B DiT · Qwen3.5-9B 文本编码器 · 自然语言"
     engine = "sd-scripts"

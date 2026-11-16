@@ -15,6 +15,7 @@ REPO = "Gazingstars123/Anima-2.9B"
 
 class Anima29(Anima):
     id = "anima29"
+    category = ("anime",)
     label = "Anima 2.9B"
     subtitle = "Anima 加深版 · 40 层 2.9B · Qwen3 文本编码器 · sd-scripts"
     MAX_SWAP = 38   # sd-scripts：最多交换「层数 − 2」层
