@@ -495,6 +495,8 @@ class Chat:
         self.system, self.tools, self.timeout = system, tools, timeout
         self.messages = []
         self._post = post or _post
+        self.extra = {}     # OpenAI 兼容接口额外的请求参数（例如 reasoning_effort、关掉思考）
+        self.finish = ""
 
     def user(self, text):
         self.messages.append({"role": "user", "content": text})
@@ -519,7 +521,7 @@ class Chat:
             url = self.base + "/chat/completions"
             headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
             body = {"model": self.model, "max_tokens": max_tokens, "temperature": 0.2,
-                    "messages": [{"role": "system", "content": self.system}] + self.messages}
+                    "messages": [{"role": "system", "content": self.system}] + self.messages, **self.extra}
             if self.tools:
                 body["tools"] = [{"type": "function", "function": {"name": n, "description": d, "parameters": s}}
                                  for n, d, s in self.tools]
@@ -530,10 +532,13 @@ class Chat:
         if status != 200 or not isinstance(data, dict):
             raise LlmError(_http_error_text(status, data, raw))
         if self.fmt == "anthropic":
+            self.finish = data.get("stop_reason") or ""   # max_tokens = 输出长度用完了
             blocks = data.get("content") or []
             self.messages.append({"role": "assistant", "content": blocks})
             text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
             return text, [(b["id"], b["name"], b.get("input") or {}) for b in blocks if b.get("type") == "tool_use"]
+        # 结束原因：length = 输出长度用完（推理模型可能全用在思考上，正文是空的）、content_filter = 被审核拦下
+        self.finish = ((data.get("choices") or [{}])[0].get("finish_reason")) or ""
         msg = ((data.get("choices") or [{}])[0].get("message")) or {}
         keep = {k: v for k, v in msg.items() if v is not None and k in ("role", "content", "tool_calls", "reasoning_content")}
         keep["role"] = "assistant"

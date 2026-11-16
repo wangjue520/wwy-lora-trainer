@@ -165,9 +165,11 @@ def clean(ans, rows, n, meta):
 
 
 # ---------------- 各个模型 ----------------
+# 输出长度：推理模型会先「思考」，实测 DeepSeek V4 Flash 思考就用掉 1200 多个 token；给够，不然正文是空的
+MAX_OUT = 8192
 def ask_api(api, prompt):
     """反推页配的 OpenAI 兼容 API（只发文字）。拒答抛 tagging.Refused。"""
-    return tagging._api_call(api, [], SYSTEM + "\n\n" + prompt, 1200)
+    return tagging._api_call(api, [], SYSTEM + "\n\n" + prompt, MAX_OUT)
 
 
 def ask_diag(prompt):
@@ -178,13 +180,30 @@ def ask_diag(prompt):
     if not conf:
         raise NoAnswer("没配置")
     fmt, base, model, key = conf
-    chat = diag_ai.Chat(fmt, base, model, key, SYSTEM, [], timeout=120)
-    chat.user(prompt)
-    text, _ = chat.send(max_tokens=1200)
-    why = tagging.refusal_reason(text)
-    if why:
-        raise tagging.Refused(why)
-    return text
+    # 推理模型（DeepSeek V4、Gemini 2.5……）先「思考」再写正文；这个任务上 DeepSeek V4 Flash 默认能想到 8000 多 token
+    # 还没写出结果。所以：先用低思考强度问；服务商不认这个参数就去掉重问；思考还是把长度用完了，就关掉思考再问一次
+    tries = [{"reasoning_effort": "low"}, {}, {"thinking": {"type": "disabled"}}] if fmt != "anthropic" else [{}]
+    last = ""
+    for extra in tries:
+        chat = diag_ai.Chat(fmt, base, model, key, SYSTEM, [], timeout=240)
+        chat.extra = extra
+        chat.user(prompt)
+        try:
+            text, _ = chat.send(max_tokens=MAX_OUT)
+        except diag_ai.LlmError as e:
+            if extra and re.search(r"400|unknown|unrecognized|not support|invalid|parameter", str(e), re.I):
+                last = str(e)
+                continue   # 不认这个参数：换下一种
+            raise
+        finish = str(chat.finish or "").lower()
+        if not (text or "").strip() and finish in ("length", "max_tokens"):
+            last = "模型思考太长，输出长度用完了还没写出结果"
+            continue
+        why = tagging.refusal_reason(text, finish)
+        if why:
+            raise tagging.Refused(why)
+        return text
+    raise NoAnswer(last or "没有结果")
 
 
 def ask_local(job, prompt):
