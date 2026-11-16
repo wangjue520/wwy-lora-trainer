@@ -645,6 +645,9 @@ table.kv td:first-child { color: var(--text-faint); width: 160px; }
 
 /* 触发词整理弹窗 */
 .trig { display: grid; gap: 12px; }
+.trig-ai { display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); background: var(--panel-2); }
+.trig-ai .btn { flex: none; }
+.trig-ai .hint { line-height: 1.6; }
 .trig-row { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: start; }
 .trig-row > label:first-child { font-weight: 600; padding-top: 6px; color: var(--text-dim, var(--text)); }
 .trig-cands { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 12px; }

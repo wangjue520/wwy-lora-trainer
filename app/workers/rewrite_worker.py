@@ -22,12 +22,15 @@ def main():
     items = cfg["files"]
     for i, (f, old) in enumerate(items):
         try:
-            msgs = [{"role": "system", "content": [{"type": "text", "text": "You rewrite training captions for image / video generation models. "
-                                                                             "Follow the instruction exactly and output only the rewritten caption."}]},
-                    {"role": "user", "content": [{"type": "text", "text": cfg["instruction"] + "\n\nCaption:\n" + (old or "").strip()}]}]
+            # raw：触发词 AI 整理等别的用途，instruction 就是完整的问题，不套「改写描述」的外壳
+            system = cfg.get("system") or ("You rewrite training captions for image / video generation models. "
+                                            "Follow the instruction exactly and output only the rewritten caption.")
+            user = cfg["instruction"] if cfg.get("raw") else cfg["instruction"] + "\n\nCaption:\n" + (old or "").strip()
+            msgs = [{"role": "system", "content": [{"type": "text", "text": system}]},
+                    {"role": "user", "content": [{"type": "text", "text": user}]}]
             text = vlm.proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
             inputs = vlm.proc(text=[text], return_tensors="pt", padding=True).to(vlm.model.device)
-            out = vlm._generate(inputs, max(256, int(len(old or "") / 2) + 200))[0]
+            out = vlm._generate(inputs, int(cfg.get("max_tokens") or max(256, int(len(old or "") / 2) + 200)))[0]
             out = out.strip().strip('"').strip()
             if out.lower().startswith("caption:"):
                 out = out[8:].strip()

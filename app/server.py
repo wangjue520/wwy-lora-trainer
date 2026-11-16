@@ -702,6 +702,18 @@ def _trigger_analyze(a):
                             auto=bool(a.get("auto")))
 
 
+@api("trigger.ai")
+def _trigger_ai(a):
+    """触发词 · AI 自动整理（后台作业）：结果填进触发词窗口给用户确认，不直接改标签文件。拒答 / 出错的兜底见 app/trigger_ai.py。"""
+    import trigger_ai
+    d = a.get("dir") or ""
+    if not os.path.isdir(d):
+        raise ValueError("训练集文件夹不存在")
+    training = bool(tasks.running_pids())   # 正在训练时不用本地模型兜底（会抢显存）
+    return jobs.start("trigger_ai", "AI 整理触发词", trigger_ai.run, d, a.get("ext") or ".txt", a.get("api"), a.get("hints"),
+                      allow_local=not training).id
+
+
 @api("trigger.apply")
 def _trigger_apply(a):
     import triggers
