@@ -162,7 +162,7 @@
       const c = this.cur();
       // 换底模时沿用训练集和保存名称
       // 保存名称是默认的（mylora_旧模型_v1）就换成新底模的默认名，自己改过的才沿用
-      if (/^mylora_.*_v1$|^my_lora$/.test(old.output_name || '')) delete old.output_name;
+      if (/^mylora_.*_v\d+(\(\d+\))?$|^my_lora$/.test(old.output_name || '')) delete old.output_name;   // 带「(1)」的是重名时自动加的，也算默认名
       ['dataset_dir', 'output_name'].forEach(k => { if (old[k] && c.params[k] === undefined) c.params[k] = old[k]; });
       if (sameModel && oldSpec) {
         const od = this.defaults(oldSpec), fields = Object.fromEntries(this.spec().params.map(f => [f.key, f]));

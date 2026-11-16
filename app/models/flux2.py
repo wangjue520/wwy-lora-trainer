@@ -79,7 +79,7 @@ class Flux2(ModelSpec):
                           timesteps=[["flux2_shift", "flux2_shift（按分辨率自动 shift，推荐）"], ["shift", "shift"], ["sigmoid", "sigmoid"],
                                      ["uniform", "uniform"]])
         override(f, "blocks_to_swap", max=29, help="Klein 4B 最多 13，9B 最多 16，dev 最多 29（开 fp8 时）。")
-        override(f, "export_comfy", help="一般不用：训练器存的原格式（lora_unet_…）ComfyUI / WebUI 能直接读。musubi 转出来的格式有部分双流注意力层名不对（实测 20/80 层），不建议用。")
+        override(f, "export_comfy", help="一般不用：训练器存的原格式（lora_unet_…）ComfyUI / WebUI 能直接读（ComfyUI 实测 80/80 层）。需要 diffusion_model.… 格式时再勾。")
         override(f, "attn_mode", options=[["sdpa", "torch SDPA（默认）"], ["flash_attn", "flash-attn"], ["xformers", "xformers"]], default="sdpa")
         f = drop(f, "cache_latents_to_disk")
         f = insert_after(f, "network_alpha", [
@@ -208,9 +208,10 @@ class Flux2(ModelSpec):
         steps.append({"name": "训练", "kind": "train", "cmd": a, "cwd": paths.MUSUBI, "info": {"quant": quant, "model_version": ver}})
         if p.get("export_comfy"):
             name = p.get("output_name") or "lora"
+            # 不用 musubi 的 convert_lora.py：它靠下划线猜层级，名字带下划线的层会转错（Krea 2 丢 32 层、Klein 丢 20 层），这里按主模型真实层名对照
             steps.append({"name": "导出 ComfyUI 格式", "kind": "post", "cwd": paths.MUSUBI,
-                          "cmd": [os.path.join(MUSUBI_SRC, "convert_lora.py"), "--input", os.path.join(out_dir, name + ".safetensors"),
-                                  "--output", os.path.join(out_dir, name + "_comfy.safetensors"), "--target", "other"]})
+                          "cmd": [os.path.join(paths.APP, "workers", "lora_to_comfy.py"), "--input", os.path.join(out_dir, name + ".safetensors"),
+                                  "--output", os.path.join(out_dir, name + "_comfy.safetensors"), "--model", m.get("dit") or ""]})
         return steps
 
     def write_sample_prompts(self, task, task_dir):

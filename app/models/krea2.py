@@ -289,9 +289,10 @@ class Krea2(ModelSpec):
                       "info": {"quant": quant}, "env": {"LORA_TE_OFFLOAD": "1"} if p.get("te_cpu") else {}})
         if p.get("export_comfy"):
             name = p.get("output_name") or "lora"
+            # 不用 musubi 的 convert_lora.py：它靠下划线猜层级，名字带下划线的层会转错（Krea 2 丢 32 层、Klein 丢 20 层），这里按主模型真实层名对照
             steps.append({"name": "导出 ComfyUI 格式", "kind": "post", "cwd": paths.MUSUBI,
-                          "cmd": [os.path.join(MUSUBI_SRC, "convert_lora.py"), "--input", os.path.join(out_dir, name + ".safetensors"),
-                                  "--output", os.path.join(out_dir, name + "_comfy.safetensors"), "--target", "other"]})
+                          "cmd": [os.path.join(paths.APP, "workers", "lora_to_comfy.py"), "--input", os.path.join(out_dir, name + ".safetensors"),
+                                  "--output", os.path.join(out_dir, name + "_comfy.safetensors"), "--model", m.get("dit") or ""]})
         return steps
 
     def write_sample_prompts(self, task, task_dir):
