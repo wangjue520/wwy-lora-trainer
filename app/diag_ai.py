@@ -509,7 +509,8 @@ class Chat:
             for cid, out in results:
                 self.messages.append({"role": "tool", "tool_call_id": cid, "content": out})
 
-    def send(self, max_tokens=4096):
+    def send(self, max_tokens=4096, force=None):
+        """force：工具名，要求这一轮必须调用它（查询次数用完时强制调用 finish 给结论）。"""
         if self.fmt == "anthropic":
             url = self.base + ("/messages" if self.base.endswith("/v1") else "/v1/messages")
             headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
@@ -517,6 +518,8 @@ class Chat:
                     "temperature": 0.2}
             if self.tools:
                 body["tools"] = [{"name": n, "description": d, "input_schema": s} for n, d, s in self.tools]
+                if force:
+                    body["tool_choice"] = {"type": "tool", "name": force}
         else:
             url = self.base + "/chat/completions"
             headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
@@ -525,6 +528,8 @@ class Chat:
             if self.tools:
                 body["tools"] = [{"type": "function", "function": {"name": n, "description": d, "parameters": s}}
                                  for n, d, s in self.tools]
+                if force:
+                    body["tool_choice"] = {"type": "function", "function": {"name": force}}
         try:
             status, data, raw = self._post(url, headers, body, self.timeout)
         except Exception as e:
@@ -941,7 +946,7 @@ def run_agent(target, rep, on_step=lambda t: None, cancelled=lambda: False, post
               followup=None, fix=False):
     conf = aiconf.resolve()
     if not conf:
-        raise LlmError("还没有设置 AI：到「训练器设置 → 报错诊断」填 API Key（启动器里填过的会自动同步过来）")
+        raise LlmError("还没有设置 AI：到「训练器设置 → AI 设置」填 API Key（启动器里填过的会自动同步过来）")
     fmt, base, model, key = conf
     text = log_text(target)
     tools = Tools(text)
@@ -966,7 +971,18 @@ def run_agent(target, rep, on_step=lambda t: None, cancelled=lambda: False, post
     for rnd in range(1, MAX_STEPS + 2):
         if cancelled():
             raise LlmError("已取消")
-        txt, calls = chat.send()
+        last = rnd > MAX_STEPS
+        if last:
+            # 查询次数用完了还在查（DeepSeek 这类模型很爱一路查下去）：明确要求、并强制它调用 finish 给结论，
+            # 不然界面上只剩它开头那句「我先看看……」
+            on_step("查询次数用完，让 AI 根据已经查到的信息给结论")
+            chat.user("查询次数已经用完。不要再查任何东西，现在就根据上面已经查到的信息调用 finish 给出结论。")
+            try:
+                txt, calls = chat.send(force="finish")
+            except LlmError:   # 有的服务商（或思考模式）不支持强制调用某个工具：只靠上面那句话再要一次
+                txt, calls = chat.send()
+        else:
+            txt, calls = chat.send()
         final_text = txt or final_text
         if not calls:
             break
@@ -977,8 +993,10 @@ def run_agent(target, rep, on_step=lambda t: None, cancelled=lambda: False, post
             a = args or {}
             tgt = a.get("path") or a.get("url") or a.get("source") or a.get("id") or a.get("repo") or ""
             on_step(f"{_STEP_LABELS.get(name, name)} {redact(str(tgt))} {'「' + a['pattern'] + '」' if a.get('pattern') else ''}".strip())
-            results.append((cid, tools.call(name, args) if rnd <= MAX_STEPS else "查询次数用完了，请根据已有信息调用 finish 给结论"))
+            results.append((cid, tools.call(name, args) if not last else "查询次数用完了，请根据已有信息调用 finish 给结论"))
         chat.tool_results(results)
+        if last:
+            break
     if final_text.strip():
         return {"summary": final_text.strip()[:300], "cause": final_text.strip(), "steps": [], "actions": [],
                 "confidence": "low", "verdict": "need_user", "rounds": MAX_STEPS}
@@ -1046,7 +1064,7 @@ def _spawn(run, fn):
 
 def start_ai(target, note="", followup=None, fix=False, post=None):
     if not aiconf.resolve():
-        raise ValueError("还没有设置 AI：到「训练器设置 → 报错诊断」填 API Key（启动器里填过的会自动同步过来）")
+        raise ValueError("还没有设置 AI：到「训练器设置 → AI 设置」填 API Key（启动器里填过的会自动同步过来）")
     run = Run("ai", target)
     run.fix = bool(fix)
 
@@ -1062,7 +1080,7 @@ def start_takeover(target, note="", post=None, wait_poll=3, round_timeout=3 * 36
     if (target or {}).get("type") != "task" or not tasks.get(target.get("id")):
         raise ValueError("AI 接管只能用在训练任务上")
     if not aiconf.resolve():
-        raise ValueError("还没有设置 AI：到「训练器设置 → 报错诊断」填 API Key")
+        raise ValueError("还没有设置 AI：到「训练器设置 → AI 设置」填 API Key")
     for r in _RUNS.values():
         if r.kind == "takeover" and not r.done and r.target.get("id") == target.get("id"):
             raise ValueError("这个任务已经在 AI 接管中了")

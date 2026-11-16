@@ -174,7 +174,7 @@
     const ready = report ? report.ai_ready : true;
     $('#dg-ai-model').textContent = report && report.ai_model ? ' · ' + report.ai_model : '';
     if (!ready && !job && !aiResult) {
-      box.innerHTML = `<div class="dg-empty">还没设置 AI：到「训练器设置 → 报错诊断」选服务商、填自己的 API Key（在 WWY 启动器里填过的会自动同步过来）。</div>
+      box.innerHTML = `<div class="dg-empty">还没设置 AI：到「训练器设置 → AI 设置」选服务商、填自己的 API Key（在 WWY 启动器里填过的会自动同步过来）。</div>
         <div class="dg-actions"><button class="btn btn-sm btn-primary" id="dg-ai-setup">去设置</button></div>`;
       $('#dg-ai-setup').onclick = () => { close(); App.go('settings'); setTimeout(() => $('#st-diag-card').scrollIntoView({ behavior: 'smooth', block: 'start' }), 100); };
       renderTk(); return;
@@ -367,7 +367,7 @@
     return out.join('\n');
   }
 
-  /* ---------- 设置页的「报错诊断」卡片：和启动器共用一套 ---------- */
+  /* ---------- 设置页的「AI 设置」卡片（报错诊断、触发词 AI 整理共用）：和启动器共用一套 ---------- */
   let providers = [];
   function refreshProviderHints() {
     const pid = $('#dg-provider').value, p = providers.find(x => x.id === pid) || {};

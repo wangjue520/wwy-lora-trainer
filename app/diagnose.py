@@ -201,8 +201,9 @@ def preflight(task):
                                              slot=s.key, **d) for d in s.downloads[:1]]})
                 continue
         if err:
-            issues.append({"level": "error", "code": "broken_model", "title": f"{s.label}文件损坏",
-                           "reason": f"{os.path.basename(path)}：{err}",
+            gone = not os.path.exists(path)   # 文件根本不存在（路径填错 / 被移走）和「文件坏了」分开说
+            issues.append({"level": "error", "code": "broken_model", "title": f"{s.label}{'找不到文件' if gone else '文件损坏'}",
+                           "reason": f"{os.path.basename(path)}：{err}" + ("。路径可能填错了或文件被移走了，先到「模型设置」重新选一下；本机没有再下载。" if gone else ""),
                            "fixes": [fix("download_model", f"重新下载 {d['label']}（{d['size_gb']} GB）",
                                          "下载到训练器的 models/base 目录，原文件不会被删除。", slot=s.key, **d)
                                      for d in s.downloads[:2]]})
