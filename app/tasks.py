@@ -72,7 +72,35 @@ def load():
         if t.get("status") in ("running", "checking"):
             t["status"] = "stopped"
             t["message"] = "训练器关闭时任务被中断"
+        _migrate(t)
     _save()
+
+
+def _vram_gb():
+    try:
+        return float(gpu.info().get("total_gb") or 0)
+    except Exception:
+        return 0
+
+
+def _migrate_note(t):
+    """先判断要不要换引擎，要换才去查显存（nvidia-smi 慢，不在每次重试时都跑）。"""
+    if models.runnable(t.get("model_type")):
+        return ""
+    return models.migrate_task(t, _vram_gb())
+
+
+def _migrate(t):
+    """本机跑不了的引擎（Windows 上的 MOSS 专用引擎）换成同一底模能用的引擎。
+    因为这个原因失败的任务改成「已停止」，点「从头重新训练」就能直接练，不会再报同一个错。"""
+    note = _migrate_note(t)
+    if not note:
+        return ""
+    if t.get("status") == "failed":
+        t.update(status="stopped", error=None, issues=None, progress=None, resume=None)
+    if t.get("status") != "queued":
+        t["message"] = note
+    return note
 
 
 def _find(tid):
@@ -168,6 +196,11 @@ def add(draft, name=None, start=False):
     spec = models.get(draft.get("model_type"))
     if not spec:
         raise ValueError("请先在「模型设置」选择底模类型")
+    conv = None if models.runnable(spec.id) else \
+        models.convert(spec.id, dict(spec.defaults(), **(draft.get("params") or {})), draft.get("models"), _vram_gb())
+    if conv:   # 本机跑不了的引擎（旧页面 / 旧存档带进来的）：换成同一底模能用的引擎再排队
+        spec, cp, cm, _note = conv
+        draft = dict(draft, model_type=spec.id, params=cp, models=cm)
     p = dict(spec.defaults())
     p.update(draft.get("params") or {})
     check_weights(spec, p)
@@ -251,11 +284,12 @@ def requeue(tid, patch_params=None, patch_models=None):
         t = _find(tid)
         if not t or t["status"] in ("running", "checking"):
             return None
+        note = _migrate_note(t)
         if patch_params:
             t["params"].update(patch_params)
         if patch_models:
             t["models"].update(patch_models)
-        t.update(status="queued", message="", error=None, issues=None, progress=None, resume=None, tb_runs=[])
+        t.update(status="queued", message=note, error=None, issues=None, progress=None, resume=None, tb_runs=[])
         _save()
         _cond.notify_all()
     return t
@@ -493,7 +527,60 @@ def _set(t, **kw):
         _save()
 
 
+def _ensure_attn(t, spec, log):
+    """「注意力实现」选了 xformers 这类训练环境默认不带的包：开训前先看能不能导入，没有就自动装（xformers），
+    装不了的（flash-attn / SageAttention，或者安装失败）拦下来让用户选「重新安装」或改回默认。返回 False 表示已拦下 / 已停止。"""
+    import envsetup
+    import jobs
+    mode = (t.get("params") or {}).get("attn_mode")
+    if mode not in envsetup.ATTN_PKGS:
+        return True
+    name, pip_name, _ = envsetup.ATTN_PKGS[mode]
+    _set(t, status="checking", message=f"检查 {name}…")
+    err = envsetup.attn_check(mode)
+    if not err:
+        return True
+    log(f"[环境] 注意力实现选了 {name}，但训练环境里用不了（{err}）")
+    if pip_name:
+        log(f"[环境] 自动安装 {name}…")
+        _set(t, message=f"安装 {name}…")
+        j = jobs.start("env", f"安装 {name}（注意力实现）", envsetup.install_attn, mode)
+        while j.status == "running":
+            if _state["stop_req"]:
+                j.stop_flag = True
+                if j.proc:
+                    kill_tree(j.proc.pid)
+            time.sleep(0.5)
+        for ln in list(j.log):
+            log("  " + ln)
+        if _state["stop_req"]:
+            _set(t, status="stopped", finished=time.time(), message="已手动停止")
+            log("===== 已手动停止 =====")
+            return False
+        if j.status == "done":
+            log(f"[环境] {name} 装好了，开始训练")
+            return True
+        err = j.error or err
+    default = diagnose.default_attn(spec)
+    fixes = ([diagnose.fix("install_attn", f"重新安装 {name} 后继续", "在训练环境里安装（PyTorch 版本不变），装好后自动继续。", mode=mode)]
+             if pip_name else [])
+    fixes.append(diagnose.fix("set_params", "改用默认注意力实现后继续", "注意力实现改回 torch SDPA，速度和显存差别不大。",
+                              values={"attn_mode": default}))
+    issue = {"level": "error", "code": "attn_missing",
+             "title": f"{name} " + ("自动安装失败" if pip_name else "没有安装"),
+             "reason": (f"安装出错：{err}" if pip_name else
+                        f"训练环境里没有 {name}，Windows 上没有官方安装包，没法自动安装。"),
+             "fixes": fixes}
+    log(f"[检查] {issue['title']}：{issue['reason']}")
+    _set(t, status="blocked", issues=[issue], message=issue["title"] + "，需要你确认处理方式")
+    return False
+
+
 def _run_task(t):
+    with _lock:
+        note = _migrate_note(t)
+        if note:
+            _save()
     spec = models.get(t["model_type"])
     td = task_dir(t)
     logf = open(log_path(t), "a", encoding="utf-8")
@@ -502,6 +589,8 @@ def _run_task(t):
         logf.write(s.rstrip("\n") + "\n")
         logf.flush()
 
+    if note:
+        log(f"[提示] {note}")
     try:
         log(f"===== {time.strftime('%Y-%m-%d %H:%M:%S')} 开始任务：{t['name']}（{spec.label if spec else t['model_type']}）=====")
         # ---- 体检 ----
@@ -517,6 +606,8 @@ def _run_task(t):
             if blocking:
                 _set(t, status="blocked", issues=blocking, message=blocking[0]["title"] + "，需要你确认处理方式")
                 return
+        if not _ensure_attn(t, spec, log):
+            return
         os.makedirs(t["output_dir"], exist_ok=True)
         gpus = t.get("gpus") or settings.gpu_list()
         tb = dict(t, params=dict(t["params"], _num_gpus=len(gpus)))
