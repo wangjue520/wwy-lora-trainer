@@ -286,7 +286,7 @@
         if (t.can_resume) btn('▶', (t.status === 'paused' ? '继续：' : '一键续训：') + t.can_resume, () => api('queue.resume', { id: t.id })
           .then(() => { App.toast(t.can_resume, 'ok'); App.tick(); }).catch(e => App.toast(e.message, 'bad')));
         if (['failed', 'stopped', 'done', 'blocked', 'paused'].includes(t.status)) btn('↻', '从头重新训练', () => api('queue.requeue', { id: t.id, start: true }).then(() => { App.toast('已重新加入队列'); App.tick(); }));
-        if (['done', 'stopped', 'paused', 'failed'].includes(t.status)) btn('🚀', '把训练好的 LoRA（连同示例图、触发词）送到 WWY 启动器', () => App.sendToLauncher(t.id));
+        if (['done', 'stopped', 'paused', 'failed'].includes(t.status)) btn('🚀', '把训练好的 LoRA（附带示例图，可选提示词）送到 WWY 启动器', () => App.sendToLauncher(t.id));
         btn('⇪', '把这个任务的设置载入为当前配置', () => P.loadTask(t));
         if (t.status === 'done' && (t.outputs || []).length && spec && spec.params.some(f => f.key === 'network_weights'))
           btn('⤳', '在这个任务练好的 LoRA 基础上继续训练', () => P.continueFrom(t));

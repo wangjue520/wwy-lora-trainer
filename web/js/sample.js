@@ -219,7 +219,7 @@
       const prompts = (t.sample.prompts || []).filter(p => (p.prompt || '').trim());
       const flat = [];
       const lora = c => t.output_dir + '\\' + (t.params.output_name || 'lora') + '-' + String(parseInt(c.slice(1))).padStart(6, '0') + '.safetensors';
-      let html = '<table><tr><th></th>' + cols.map(c => `<th>${c.startsWith('e') ? '第 ' + parseInt(c.slice(1)) + ' 轮' + (parseInt(c.slice(1)) > 0 ? ` <button class="btn btn-sm" data-send="${esc(lora(c))}" title="满意这一轮？把这一轮的 LoRA 连同示例图、触发词送到 WWY 启动器">送到启动器</button>` : '') : (parseInt(c) === 0 ? '训练前' : parseInt(c) + ' 步')}</th>`).join('') + '</tr>';
+      let html = '<table><tr><th></th>' + cols.map(c => `<th>${c.startsWith('e') ? '第 ' + parseInt(c.slice(1)) + ' 轮' + (parseInt(c.slice(1)) > 0 ? ` <button class="btn btn-sm" data-send="${esc(lora(c))}" title="满意这一轮？把这一轮的 LoRA 附带示例图，可选提示词送到 WWY 启动器">送到启动器</button>` : '') : (parseInt(c) === 0 ? '训练前' : parseInt(c) + ' 步')}</th>`).join('') + '</tr>';
       rows.forEach(r => {
         html += `<tr><td class="pl" title="${esc((prompts[r] || {}).prompt || '')}">#${r + 1} ${esc(((prompts[r] || {}).prompt || '').slice(0, 80))}</td>`;
         cols.forEach(c => {

@@ -6,6 +6,7 @@
 - 预览图：<名字>.preview.png（用训练中测试出的那一轮的示例图）
 - 模型信息：<名字>.civitai.info（启动器读 trainedWords 当触发词、baseModel 当底模、tags 当类型）
 - WebUI 的 LoRA 卡片：<名字>.json（activation text = 触发词）"""
+import filecmp
 import json
 import os
 import re
@@ -145,26 +146,37 @@ def send(task_id, lora_path, target_ids, typ="", trigger="", preview=None, overw
     for x in chosen:
         d = os.path.join(x["dir"], _subdir(x, base, typ))
         dst = os.path.join(d, name + ".safetensors")
-        if os.path.exists(dst) and not overwrite:
-            if os.path.getsize(dst) == os.path.getsize(lora_path):
-                done.append({"target": x["label"], "path": dst, "skipped": True})
-            else:
-                exists.append(dst)
+        same = os.path.isfile(dst) and filecmp.cmp(lora_path, dst, shallow=False)
+        if os.path.exists(dst) and not same and not overwrite:
+            exists.append(dst)
+            continue
+        if same and not words:
+            done.append({"target": x["label"], "path": dst, "skipped": True})
             continue
         os.makedirs(d, exist_ok=True)
-        shutil.copy2(lora_path, dst + ".part")
-        os.replace(dst + ".part", dst)
         stem = os.path.join(d, name)
-        if preview and os.path.isfile(preview):
-            shutil.copyfile(preview, stem + ".preview.png")
+        if not same:
+            shutil.copy2(lora_path, dst + ".part")
+            os.replace(dst + ".part", dst)
+            if preview and os.path.isfile(preview):
+                shutil.copyfile(preview, stem + ".preview.png")
         civ = {"modelName": name, "modelType": "LORA", "baseModel": base, "fileName": name + ".safetensors",
                "trainedWords": words, "trainedWordsSource": "WWY LoRA 训练器", "tags": [tag] if tag else [],
                "description": f"WWY LoRA 训练器训练（{base}，任务 {t['name']}）"}
-        with open(stem + ".civitai.info", "w", encoding="utf-8") as f:
-            json.dump(civ, f, ensure_ascii=False, indent=2)
-        if x["kind"] in ("webui", "library"):   # Forge / A1111 的 LoRA 卡片读这个
+        _write_info(stem + ".civitai.info", civ, ("trainedWords", "trainedWordsSource"), same)
+        if x["kind"] in ("webui", "library"):
             card = {"description": civ["description"], "activation text": ", ".join(words), "preferred weight": 1, "notes": ""}
-            with open(stem + ".json", "w", encoding="utf-8") as f:
-                json.dump(card, f, ensure_ascii=False, indent=2)
+            _write_info(stem + ".json", card, ("activation text",), same)
         done.append({"target": x["label"], "path": dst})
     return {"done": done, "exists": exists}
+
+
+def _write_info(path, defaults, prompt_keys, update_prompt):
+    data = defaults
+    if update_prompt and os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        data.update({k: defaults[k] for k in prompt_keys})
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(path + ".part", path)
