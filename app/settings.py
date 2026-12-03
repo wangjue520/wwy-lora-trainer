@@ -196,6 +196,9 @@ def child_env(extra=None, net=False):
     if s.get("test_vram_limit_gb"):   # 测试用：在大显存卡上模拟小显存卡（界面上没有入口）
         env["LORA_VRAM_LIMIT_GB"] = str(s["test_vram_limit_gb"])
     if net:
+        # 反推这类要加载 HuggingFace 模型的进程：transformers 5.25 起必装 kernels 包、默认去 HF 拿预编译内核
+        # （kernels-community/activation），拿不到模型就加载不了。这只是可选加速，固定关掉
+        env["USE_HUB_KERNELS"] = "0"
         import json as _json
         import netpick
         r = netpick.best_hf()
