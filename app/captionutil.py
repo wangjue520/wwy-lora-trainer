@@ -349,15 +349,33 @@ def is_prose(seg):
     return len(_CJK.findall(s)) >= 12   # 中文 / 日文长句（里面没有半角逗号，整段会被当成一个片段）
 
 
+def _weak_prose(seg):
+    """只因为「开头大写、三个词以上」才算成句子的短片段（「Kinu Nishimura Style」这类画风 / 人名标签也长这样）。"""
+    s = (seg or "").strip()
+    return is_prose(s) and len(s.split()) < SENTENCE_WORDS and not s.endswith((".", "。")) and len(_CJK.findall(s)) < 12
+
+
+def _tags_follow(rest):
+    """后面跟着的是不是一串标签：至少两段，接下来最多六段都不是句子、而且都很短。"""
+    nxt = [x.strip() for x in rest if x.strip()][:6]
+    return len(nxt) >= 2 and all(not is_prose(x) and len(x.split()) <= 4 for x in nxt)
+
+
 def parse_caption(cap):
     """拆成 (标签列表, 自然语言段原文, 两者之间的分隔符原文)。
     反推的混合格式是「触发词, 标签…. 自然语言句子」或「触发词, 自然语言句子」：句子里也有逗号，
     不能整条按逗号拆（会把句子拆碎，最后一个标签还会和句子粘在一起）。自然语言段原样保留、不重新拼。"""
     cap = (cap or "").replace("\ufeff", "")
     tags, head_end = [], 0
-    for m in re.finditer(r"[^,\n]+", cap):
+    ms = list(re.finditer(r"[^,\n]+", cap))
+    for i, m in enumerate(ms):
         seg = m.group(0)
         if not seg.strip():
+            continue
+        # 用户加在最前面的「Kinu Nishimura Style」：后面还是一串标签，就当标签，不把整条变成句子
+        if _weak_prose(seg) and _tags_follow(x.group(0) for x in ms[i + 1:]):
+            tags.append(seg.strip())
+            head_end = m.end()
             continue
         lead = len(seg) - len(seg.lstrip())
         start = m.start() + lead

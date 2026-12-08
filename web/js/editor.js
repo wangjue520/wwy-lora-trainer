@@ -39,13 +39,25 @@
     if (w.length >= 3 && /^[A-Z]/.test(s) && !s.includes('(')) return true;
     return (s.match(CJK_G) || []).length >= 12;
   };
+  // 只因为「开头大写、三个词以上」才算句子的短片段（「Kinu Nishimura Style」这类画风 / 人名标签也长这样）
+  const weakProse = seg => {
+    const s = String(seg || '').trim();
+    return isProse(s) && words(s).length < 7 && !/[.。]$/.test(s) && (s.match(CJK_G) || []).length < 12;
+  };
+  // 后面跟着的是不是一串标签：至少两段，接下来最多六段都不是句子、而且都很短
+  const tagsFollow = rest => {
+    const nxt = rest.map(x => x.trim()).filter(Boolean).slice(0, 6);
+    return nxt.length >= 2 && nxt.every(x => !isProse(x) && words(x).length <= 4);
+  };
   function parse(cap) {
     cap = String(cap || '').replace(/﻿/g, '');
-    const tags = []; let headEnd = 0, m;
-    const re = /[^,\n]+/g;
-    while ((m = re.exec(cap))) {
-      const seg = m[0];
+    const tags = []; let headEnd = 0;
+    const ms = [...cap.matchAll(/[^,\n]+/g)];
+    for (let i = 0; i < ms.length; i++) {
+      const m = ms[i], seg = m[0];
       if (!seg.trim()) continue;
+      // 用户加在最前面的「Kinu Nishimura Style」：后面还是一串标签，就当标签，不把整条变成句子（和后端一致）
+      if (weakProse(seg) && tagsFollow(ms.slice(i + 1).map(x => x[0]))) { tags.push(seg.trim()); headEnd = m.index + seg.length; continue; }
       let start = m.index + (seg.length - seg.trimStart().length);
       let k = /\.\s+(?=[A-Z])/.exec(seg);
       if (k && words(seg.slice(k.index + k[0].length)).length < 2) k = null;
