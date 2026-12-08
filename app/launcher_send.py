@@ -117,9 +117,59 @@ def info(task_id, lora_path):
     if not t:
         raise ValueError("找不到这个任务")
     tr = triggers.get(t["params"].get("dataset_dir")) or {}
-    typ = ("角色" if tr.get("features") or tr.get("outfit") else "画风") if tr else ""
+    typ = guess_type(t["params"].get("dataset_dir"), tr)
     return {"targets": targets(), "preview": preview_for(t, os.path.basename(lora_path)), "trigger": tr.get("prompt") or "",
             "type": typ, "types": [x[0] for x in TYPES], "base": _base_label(t)}
+
+
+_HAIR = re.compile(r"\b(?:light |dark |platinum |pale )?(blonde|blond|golden|gold|brown|black|white|silver|gr[ae]y|red|pink|purple|"
+                   r"blue|green|orange|aqua)[-_ ](?:colou?red )?hair\b", re.I)
+_HAIR_SAME = {"blond": "blonde", "golden": "blonde", "gold": "blonde", "gray": "grey"}
+
+
+def _captions(d, limit=400):
+    """训练集里的标注文本（跳过 _ 开头的文件夹，比如「_已移除」）。"""
+    out = []
+    if not d or not os.path.isdir(d):
+        return out
+    for root, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if not x.startswith(("_", "."))]
+        for f in files:
+            if f.lower().endswith(".txt") and len(out) < limit:
+                try:
+                    with open(os.path.join(root, f), encoding="utf-8", errors="ignore") as fh:
+                        out.append(fh.read())
+                except OSError:
+                    pass
+    return out
+
+
+def hair_share(caps):
+    """最常见的发色占几成（按标注里写到的「xx hair」统计，标签和句子都认）。返回 (发色, 比例)。"""
+    if not caps:
+        return "", 0.0
+    cnt = {}
+    for c in caps:
+        for col in {_HAIR_SAME.get(x.lower(), x.lower()) for x in _HAIR.findall(c.replace("_", " "))}:
+            cnt[col] = cnt.get(col, 0) + 1
+    if not cnt:
+        return "", 0.0
+    col = max(cnt, key=cnt.get)
+    return col, cnt[col] / len(caps)
+
+
+def guess_type(dataset_dir, tr=None):
+    """送到启动器时默认选哪个类型。
+    · 爬图 / 触发词页认出了角色特征或服装 → 角色；
+    · 否则看标注：八成以上的图都是同一个发色，基本就是同一个人 → 角色（自然语言打标的 MOSS 人物走这条）；
+    · 都不是 → 画风（画风训练集各种人物都有，发色分散）。"""
+    tr = tr or {}
+    if tr.get("features") or tr.get("outfit"):
+        return "角色"
+    caps = _captions(dataset_dir)
+    if not caps:
+        return "画风" if tr else ""
+    return "角色" if hair_share(caps)[1] >= 0.8 else "画风"
 
 
 def _base_label(t):

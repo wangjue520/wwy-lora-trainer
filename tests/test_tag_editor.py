@@ -226,3 +226,44 @@ class Lint(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LeadingCapitalTag(unittest.TestCase):
+    """群友反馈：在最前面加「Kinu Nishimura Style」后，整条标签被当成了句子。"""
+
+    def test_capital_tag_before_tags(self):
+        tags, text, _ = cu.parse_caption("Kinu Nishimura Style, kasugano sakura, 1girl, solo, school uniform")
+        self.assertEqual(tags[0], "Kinu Nishimura Style")
+        self.assertEqual(len(tags), 5)
+        self.assertEqual(text, "")
+
+    def test_real_sentence_still_sentence(self):
+        tags, text, _ = cu.parse_caption("A girl stands in a field, holding a sword, looking at the viewer.")
+        self.assertEqual(tags, [])
+        self.assertTrue(text.startswith("A girl stands"))
+
+
+class SendTypeGuess(unittest.TestCase):
+    """送到启动器时的默认类型：八成以上同一个发色 → 角色。"""
+
+    def _dir(self, caps):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for i, c in enumerate(caps):
+            with open(os.path.join(d, f"{i}.txt"), "w", encoding="utf-8") as f:
+                f.write(c)
+        return d
+
+    def test_same_hair_is_character(self):
+        import launcher_send as ls
+        caps = ["kay (arknights), a girl with long blonde hair and dog ears."] * 9 + ["kay (arknights), a girl in a hoodie."]
+        self.assertEqual(ls.guess_type(self._dir(caps)), "角色")
+
+    def test_mixed_hair_is_style(self):
+        import launcher_send as ls
+        caps = ["1girl, blue hair", "1girl, pink hair", "1boy, black hair", "1girl, blonde hair", "scenery, no humans"]
+        self.assertEqual(ls.guess_type(self._dir(caps)), "画风")
+
+    def test_trigger_features_win(self):
+        import launcher_send as ls
+        self.assertEqual(ls.guess_type(self._dir(["1girl, blue hair", "1girl, red hair"]), {"features": ["red eyes"]}), "角色")
