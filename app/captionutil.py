@@ -336,29 +336,96 @@ def split_input(s):
     return [t.strip() for t in re.split(r"[,，、\n]", s or "") if t.strip()]
 
 
+_PROSE_HEADS = {"a", "an", "the", "this", "that", "these", "those", "he", "she", "it", "they", "we",
+                "there", "here"}
+_ABBR_DOT = re.compile(r"\b(?:dr|mr|mrs|ms|st|mt|vs|no|lv)\.$", re.I)
+
+
+def _prose_split(seg):
+    """「mosaic censoring. A girl is standing」里的「. 」分界；跳过「Dr. Ratio Style」这类缩写点号。"""
+    for k in re.finditer(r"\.\s+(?=[A-Z])", seg):
+        if _ABBR_DOT.search(seg[:k.start() + 1]):
+            continue
+        if len(seg[k.end():].split()) >= 2:
+            return k
+    return None
+
+
+def _strong_prose(seg):
+    """本身就能确定是自然语言句子的片段（够长、句末标点结尾、或中日文长句）。"""
+    s = (seg or "").strip()
+    if not s or not (re.search(r"[A-Za-z]{2}", s) or _CJK.search(s)):
+        return False
+    words = s.split()
+    if len(words) >= SENTENCE_WORDS:
+        return True
+    if s.endswith(("。", "！", "？")) or (len(words) >= 2 and s.endswith((".", "!", "?"))):
+        return True
+    return len(_CJK.findall(s)) >= 12
+
+
 def is_prose(seg):
     """这一段是不是自然语言（而不是标签）。"""
     s = (seg or "").strip()
     if not s or not (re.search(r"[A-Za-z]{2}", s) or _CJK.search(s)):   # 「...」「!?」这类符号标签不算
         return False
-    words = s.split()
-    if len(words) >= SENTENCE_WORDS or s.endswith((".", "。")):
+    if _strong_prose(s):
         return True
+    words = s.split()
     if len(words) >= 3 and s[0].isupper() and "(" not in s:   # 「A girl stands」这类开头大写的短句；WD14 / D 站标签都是小写
         return True
-    return len(_CJK.findall(s)) >= 12   # 中文 / 日文长句（里面没有半角逗号，整段会被当成一个片段）
+    return False
 
 
-def _weak_prose(seg):
-    """只因为「开头大写、三个词以上」才算成句子的短片段（「Kinu Nishimura Style」这类画风 / 人名标签也长这样）。"""
+def _is_title_tag(seg):
+    """「Kinu Nishimura Style」「Street Fighter Alpha」这类多词首字母大写的画风 / 人名 / 作品名标签。"""
     s = (seg or "").strip()
-    return is_prose(s) and len(s.split()) < SENTENCE_WORDS and not s.endswith((".", "。")) and len(_CJK.findall(s)) < 12
+    words = s.split()
+    return 0 < len(words) < SENTENCE_WORDS and "(" not in s and sum(1 for w in words if w[0].isupper()) >= 2
 
 
-def _tags_follow(rest):
-    """后面跟着的是不是一串标签：至少两段，接下来最多六段都不是句子、而且都很短。"""
-    nxt = [x.strip() for x in rest if x.strip()][:6]
-    return len(nxt) >= 2 and all(not is_prose(x) and len(x.split()) <= 4 for x in nxt)
+def _short_tag(seg):
+    s = (seg or "").strip()
+    return bool(s) and not is_prose(s) and (len(s.split()) <= 2 or "_" in s or "(" in s)
+
+
+def _weak_is_tag(seg, prev_tags, rest_segs):
+    """只因「首字母大写 + ≥3 词」命中 is_prose 的短片段，结合前后上下文判断是不是画风 / 人名等标签。"""
+    s = (seg or "").strip()
+    if not s or _strong_prose(s) or not is_prose(s):
+        return False
+    tail, has_dot, hit_strong = [], False, False
+    for raw in rest_segs:
+        x = raw.strip()
+        if not x:
+            continue
+        k = _prose_split(x)
+        if k:
+            before = x[:k.start()].strip()
+            if before and not _strong_prose(before):
+                tail.append(before)
+                has_dot = True
+            else:
+                hit_strong = True
+            break
+        if _strong_prose(x):
+            hit_strong = True
+            break
+        tail.append(x)
+    if has_dot:
+        return True
+    if hit_strong:
+        return sum(1 for t in tail if not is_prose(t)) >= 2
+    title = _is_title_tag(s)
+    prose_head = s.split()[0].lower() in _PROSE_HEADS and not title
+    all_other = list(prev_tags) + tail
+    if not all_other:
+        return title
+    if prose_head:
+        return sum(1 for t in all_other if _short_tag(t)) >= 2
+    if title or len(tail) >= 2 or len(prev_tags) >= 2:
+        return True
+    return any(_short_tag(t) for t in all_other)
 
 
 def parse_caption(cap):
@@ -372,22 +439,21 @@ def parse_caption(cap):
         seg = m.group(0)
         if not seg.strip():
             continue
-        # 用户加在最前面的「Kinu Nishimura Style」：后面还是一串标签，就当标签，不把整条变成句子
-        if _weak_prose(seg) and _tags_follow(x.group(0) for x in ms[i + 1:]):
+        k = _prose_split(seg)
+        # 用户添加的「Kinu Nishimura Style」等大写多词标签（无论加在最前、多个连加、加在末尾或混合标注里）：结合上下文当标签，不把整条变成句子
+        if not k and _weak_is_tag(seg, tags, (x.group(0) for x in ms[i + 1:])):
             tags.append(seg.strip())
             head_end = m.end()
             continue
         lead = len(seg) - len(seg.lstrip())
         start = m.start() + lead
-        # 「mosaic censoring. A girl is standing」：句号前面是最后一个标签，后面是句子
-        k = re.search(r"\.\s+(?=[A-Z])", seg)
-        if k and len(seg[k.end():].split()) < 2:
-            k = None
         if k or is_prose(seg):
-            if k and not is_prose(seg[:k.start()]) and seg[:k.start()].strip():
-                tags.append(seg[:k.start()].strip())
-                head_end = m.start() + k.start()
-                start = m.start() + k.end()
+            if k:
+                before = seg[:k.start()].strip()
+                if before and (not is_prose(before) or _is_title_tag(before) or (tags and not _strong_prose(before))):
+                    tags.append(before)
+                    head_end = m.start() + k.start()
+                    start = m.start() + k.end()
             return tags, cap[start:].strip(), cap[head_end:start] if tags else ""
         tags.append(seg.strip())
         head_end = m.end()

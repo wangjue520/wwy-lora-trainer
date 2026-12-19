@@ -31,23 +31,65 @@
   };
   const splitInput = s => String(s || '').split(/[,，、\n]/).map(x => x.trim()).filter(Boolean);
   const words = s => s.trim().split(/\s+/).filter(Boolean);
-  const isProse = seg => {
+  const PROSE_HEADS = new Set(['a', 'an', 'the', 'this', 'that', 'these', 'those', 'he', 'she', 'it', 'they', 'we', 'there', 'here']);
+  const ABBR_DOT = /\b(?:dr|mr|mrs|ms|st|mt|vs|no|lv)\.$/i;
+  const proseSplit = seg => {
+    for (const k of seg.matchAll(/\.\s+(?=[A-Z])/g)) {
+      if (ABBR_DOT.test(seg.slice(0, k.index + 1))) continue;
+      if (words(seg.slice(k.index + k[0].length)).length >= 2) return k;
+    }
+    return null;
+  };
+  const strongProse = seg => {
     const s = String(seg || '').trim();
     if (!s || !(/[A-Za-z]{2}/.test(s) || CJK.test(s))) return false;
     const w = words(s);
-    if (w.length >= 7 || /[.。]$/.test(s)) return true;
-    if (w.length >= 3 && /^[A-Z]/.test(s) && !s.includes('(')) return true;
+    if (w.length >= 7) return true;
+    if (/[。！？]$/.test(s) || (w.length >= 2 && /[.!?]$/.test(s))) return true;
     return (s.match(CJK_G) || []).length >= 12;
   };
-  // 只因为「开头大写、三个词以上」才算句子的短片段（「Kinu Nishimura Style」这类画风 / 人名标签也长这样）
-  const weakProse = seg => {
+  const isProse = seg => {
     const s = String(seg || '').trim();
-    return isProse(s) && words(s).length < 7 && !/[.。]$/.test(s) && (s.match(CJK_G) || []).length < 12;
+    if (!s || !(/[A-Za-z]{2}/.test(s) || CJK.test(s))) return false;
+    if (strongProse(s)) return true;
+    const w = words(s);
+    return w.length >= 3 && /^[A-Z]/.test(s) && !s.includes('(');
   };
-  // 后面跟着的是不是一串标签：至少两段，接下来最多六段都不是句子、而且都很短
-  const tagsFollow = rest => {
-    const nxt = rest.map(x => x.trim()).filter(Boolean).slice(0, 6);
-    return nxt.length >= 2 && nxt.every(x => !isProse(x) && words(x).length <= 4);
+  const isTitleTag = seg => {
+    const s = String(seg || '').trim(), w = words(s);
+    return w.length > 0 && w.length < 7 && !s.includes('(') && w.filter(x => /^[A-Z]/.test(x)).length >= 2;
+  };
+  const shortTag = seg => {
+    const s = String(seg || '').trim();
+    return !!s && !isProse(s) && (words(s).length <= 2 || s.includes('_') || s.includes('('));
+  };
+  // 只因为「开头大写、三个词以上」才命中 isProse 的短片段（「Kinu Nishimura Style」这类画风 / 人名标签）：结合前后上下文判断是不是标签
+  const weakIsTag = (seg, prevTags, restSegs) => {
+    const s = String(seg || '').trim();
+    if (!s || strongProse(s) || !isProse(s)) return false;
+    const tail = []; let hasDot = false, hitStrong = false;
+    for (const raw of restSegs) {
+      const x = raw.trim();
+      if (!x) continue;
+      const k = proseSplit(x);
+      if (k) {
+        const before = x.slice(0, k.index).trim();
+        if (before && !strongProse(before)) { tail.push(before); hasDot = true; }
+        else hitStrong = true;
+        break;
+      }
+      if (strongProse(x)) { hitStrong = true; break; }
+      tail.push(x);
+    }
+    if (hasDot) return true;
+    if (hitStrong) return tail.filter(t => !isProse(t)).length >= 2;
+    const title = isTitleTag(s);
+    const proseHead = PROSE_HEADS.has(words(s)[0].toLowerCase()) && !title;
+    const allOther = prevTags.concat(tail);
+    if (!allOther.length) return title;
+    if (proseHead) return allOther.filter(shortTag).length >= 2;
+    if (title || tail.length >= 2 || prevTags.length >= 2) return true;
+    return allOther.some(shortTag);
   };
   function parse(cap) {
     cap = String(cap || '').replace(/﻿/g, '');
@@ -56,14 +98,15 @@
     for (let i = 0; i < ms.length; i++) {
       const m = ms[i], seg = m[0];
       if (!seg.trim()) continue;
-      // 用户加在最前面的「Kinu Nishimura Style」：后面还是一串标签，就当标签，不把整条变成句子（和后端一致）
-      if (weakProse(seg) && tagsFollow(ms.slice(i + 1).map(x => x[0]))) { tags.push(seg.trim()); headEnd = m.index + seg.length; continue; }
+      const k = proseSplit(seg);
+      // 用户添加的「Kinu Nishimura Style」等大写多词标签（无论加在最前、多个连加、加在末尾或混合标注里）：当标签，不把整条变成句子（和后端一致）
+      if (!k && weakIsTag(seg, tags, ms.slice(i + 1).map(x => x[0]))) { tags.push(seg.trim()); headEnd = m.index + seg.length; continue; }
       let start = m.index + (seg.length - seg.trimStart().length);
-      let k = /\.\s+(?=[A-Z])/.exec(seg);
-      if (k && words(seg.slice(k.index + k[0].length)).length < 2) k = null;
       if (k || isProse(seg)) {
-        const before = k ? seg.slice(0, k.index) : '';
-        if (k && before.trim() && !isProse(before)) { tags.push(before.trim()); headEnd = m.index + k.index; start = m.index + k.index + k[0].length; }
+        const before = k ? seg.slice(0, k.index).trim() : '';
+        if (k && before && (!isProse(before) || isTitleTag(before) || (tags.length && !strongProse(before)))) {
+          tags.push(before); headEnd = m.index + k.index; start = m.index + k.index + k[0].length;
+        }
         return { tags, text: cap.slice(start).trim(), sep: tags.length ? cap.slice(headEnd, start) : '' };
       }
       tags.push(seg.trim()); headEnd = m.index + seg.length;

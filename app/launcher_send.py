@@ -52,18 +52,33 @@ def targets():
         res.append(dict(id=str(len(res)), kind=kind, label=label, dir=d, **kw))
 
     for root, cfg in _configs():
-        lib = cfg.get("model_library_path")
+        lib = scanner.resolve_launcher_path(root, cfg.get("model_library_path"))
         if lib and cfg.get("model_library_enabled", True) and os.path.isdir(lib):
             add("library", f"共享模型库 · {lib}", os.path.join(lib, "loras"),
                 organize=bool(cfg.get("lora_organize_enabled", True)), template=cfg.get("lora_organize_template") or "base/type")
-        for inst in cfg.get("instances") or []:
-            r = inst.get("webui_root")
+        insts = list(cfg.get("instances") or [])
+        if cfg.get("webui_root"):
+            insts.append(cfg)
+        for inst in insts:
+            r = scanner.resolve_launcher_path(root, inst.get("webui_root"))
             if not r or not os.path.isdir(r):
                 continue
             comfy = inst.get("webui_branch") == "comfyui" or os.path.isfile(os.path.join(r, "main.py"))
             d = os.path.join(r, "models", "loras" if comfy else "Lora")
             add("comfyui" if comfy else "webui", f"{inst.get('name') or ('ComfyUI' if comfy else 'WebUI')} · {r}", d,
                 organize=False, template="", instance=inst.get("name") or "")
+
+    # 启动器配置里还没有写进实例（如刚搬盘未打开过非分发模式启动器，或独立安装的 ComfyUI / WebUI），用已搜到的安装兜底
+    for it in scanner.known_installs():
+        r, t = it.get("path"), it.get("type")
+        if not r or not os.path.isdir(r):
+            continue
+        if t == "library":
+            add("library", f"共享模型库 · {r}", os.path.join(r, "loras"), organize=True, template="base/type")
+        elif t in ("comfyui", "webui"):
+            comfy = t == "comfyui"
+            add(t, f"{'ComfyUI' if comfy else 'WebUI'} · {r}", os.path.join(r, "models", "loras" if comfy else "Lora"),
+                organize=False, template="", instance="")
     return res
 
 

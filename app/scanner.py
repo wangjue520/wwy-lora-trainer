@@ -68,7 +68,9 @@ def _sig(path, names):
         return "webui"
     if "main.py" in entries and "comfy" in entries and "folder_paths.py" in entries:
         return "comfyui"
-    if "launcher_config.json" in entries and ("webview_api.py" in entries or "app" in entries):
+    has_cfg = "launcher_config.json" in entries or os.path.isfile(os.path.join(path, "launcher_data", "launcher_config.json"))
+    has_code = "webview_api.py" in entries or os.path.isfile(os.path.join(path, "app", "webview_api.py"))
+    if (has_cfg and ("webview_api.py" in entries or "app" in entries)) or ("启动wwy启动器.bat" in entries and has_code):
         return "launcher"
     return None
 
@@ -126,6 +128,20 @@ def _drives():
     return res
 
 
+def resolve_launcher_path(base, p):
+    """启动器分发模式把实例 / 共享模型库存成相对启动器目录的路径（如 ..\\ComfyUI），按启动器目录换算成绝对路径。"""
+    if not isinstance(p, str):
+        return ""
+    raw = p.strip().strip('"')
+    if not raw or "://" in raw:
+        return ""
+    if os.path.isabs(raw) or re.match(r"^[A-Za-z]:[\\/]", raw) or raw.startswith(("\\\\", "//")):
+        return os.path.normpath(raw)
+    if re.match(r"^[A-Za-z]:", raw):   # 「C:foo」这种盘符相对路径，不认
+        return raw
+    return os.path.normpath(os.path.join(base, raw.replace("\\", "/")))
+
+
 def _parse_launcher(path):
     """WWY 启动器：取各实例根目录和共享模型库路径。"""
     res = []
@@ -133,15 +149,57 @@ def _parse_launcher(path):
         cfg = _read_json(p, None)
         if not cfg:
             continue
-        lib = cfg.get("model_library_path")
+        lib = resolve_launcher_path(path, cfg.get("model_library_path"))
         if lib and cfg.get("model_library_enabled", True) and os.path.isdir(lib):
             res.append({"type": "library", "path": lib, "from": path})
-        for inst in cfg.get("instances") or []:
-            r = inst.get("webui_root")
+        insts = list(cfg.get("instances") or [])
+        if cfg.get("webui_root"):
+            insts.append(cfg)
+        for inst in insts:
+            r = resolve_launcher_path(path, inst.get("webui_root"))
             if r and os.path.isdir(r):
                 t = "comfyui" if (inst.get("webui_branch") == "comfyui" or os.path.isfile(os.path.join(r, "main.py"))) else "webui"
                 res.append({"type": t, "path": r, "from": path})
     return res
+
+
+def _extra_installs():
+    """环境变量、训练器邻近目录、以及用户手动添加的搜索目录里的启动器 / WebUI / ComfyUI（不受全盘扫描深度限制）。"""
+    out, seen = [], set()
+
+    def check(p, force_kind=None):
+        if not p or not os.path.isdir(p):
+            return
+        k = os.path.normcase(os.path.abspath(p))
+        if k in seen:
+            return
+        kind = force_kind or _sig(p, None)
+        if kind:
+            seen.add(k)
+            out.append({"type": kind, "path": p})
+
+    ld = launcher_from_env()
+    if ld:
+        check(ld, "launcher")
+    parent = os.path.dirname(os.path.abspath(paths.ROOT))
+    dirs_to_peek = [parent] if parent and os.path.isdir(parent) else []
+    for d in settings.load().get("extra_search_dirs") or []:
+        if d and os.path.isdir(d):
+            check(d)
+            dirs_to_peek.append(d)
+    for base in dirs_to_peek:
+        try:
+            with os.scandir(base) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False) and not e.name.startswith(".") and e.name.lower() not in SKIP_DIRS:
+                        check(e.path)
+        except OSError:
+            pass
+    gp = os.path.dirname(parent) if parent else ""
+    if gp and gp != parent and os.path.isdir(gp):
+        for name in ("wwy-launcher", "forge-webui-launcher", "WWY启动器", "WWY 启动器"):
+            check(os.path.join(gp, name))
+    return out
 
 
 def scan_installs():
@@ -154,9 +212,7 @@ def scan_installs():
         out = []
         for d in _drives():
             _walk(d, 0, out)
-        ld = launcher_from_env()
-        if ld:   # 从 WWY 启动器里启动的：不管全盘搜索有没有搜到（太深 / 在跳过的目录里），都把它算上
-            out.append({"type": "launcher", "path": ld})
+        out.extend(_extra_installs())
         extra = []
         for it in out:
             if it["type"] == "launcher":
@@ -339,10 +395,15 @@ def sidecar(path):
 
 def _launchers_by_recent():
     """电脑里的 WWY 启动器，最近用过的排前面（按 launcher_config.json 的修改时间）。"""
-    res = []
-    for it in _read_json(INSTALLS_FILE, {}).get("items", []):
-        if it.get("type") != "launcher" or not os.path.isdir(it["path"]):
+    res, seen = [], set()
+    items = list(_read_json(INSTALLS_FILE, {}).get("items", [])) + _extra_installs()
+    for it in items:
+        if it.get("type") != "launcher" or not it.get("path") or not os.path.isdir(it["path"]):
             continue
+        k = os.path.normcase(os.path.abspath(it["path"]))
+        if k in seen:
+            continue
+        seen.add(k)
         t = 0
         for c in (os.path.join(it["path"], "launcher_config.json"), os.path.join(it["path"], "launcher_data", "launcher_config.json")):
             if os.path.isfile(c):
@@ -350,6 +411,25 @@ def _launchers_by_recent():
         res.append((t, it["path"]))
     res.sort(reverse=True)
     return [p for _, p in res]
+
+
+def known_installs():
+    """当前已知的所有安装项（缓存的全盘扫描结果 + 邻近/自定义目录 + 启动器里登记的实例）。"""
+    raw = list(_read_json(INSTALLS_FILE, {}).get("items", [])) + _extra_installs()
+    extra = []
+    for root in _launchers_by_recent():
+        extra.extend(_parse_launcher(root))
+    out, seen = [], set()
+    for it in raw + extra:
+        p = it.get("path")
+        if not p or not os.path.isdir(p):
+            continue
+        k = (it.get("type"), os.path.normcase(os.path.abspath(p)))
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(it)
+    return out
 
 
 def launcher_wd14_models():

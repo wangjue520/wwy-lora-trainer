@@ -7,7 +7,7 @@
     try { d = await api('launcher.send_info', { id: taskId, path }); } catch (e) { App.toast(e.message, 'bad'); return; }
     if (!d) return;
     if (!d.outputs || !d.outputs.length) { App.toast('这个任务还没有保存出 LoRA 文件', 'bad'); return; }
-    if (!d.targets.length) { App.toast('没找到 WWY 启动器（到「模型设置」点重新扫描）', 'bad'); return; }
+    if (!d.targets.length) { App.toast('没找到 WWY 启动器或 WebUI / ComfyUI（到「模型设置」点「重新搜索电脑」）', 'bad'); return; }
     const st = { path: d.path, type: d.type || '', trigger: d.trigger || '', preview: d.preview, sel: new Set() };
     const lib = d.targets.find(x => x.kind === 'library');
     st.sel.add((lib || d.targets[0]).id);

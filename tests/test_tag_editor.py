@@ -2,14 +2,17 @@
 """标签编辑后端（app/captionutil.py 的拆分 / 编码、app/dataset.py 的批量操作 / 撤销、app/taglint.py 的体检）。
 
 运行：python -m unittest discover -s tests"""
+import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT_DIR, "app"))
 
 import captionutil as cu  # noqa: E402
 import dataset  # noqa: E402
@@ -35,15 +38,19 @@ class Base(unittest.TestCase):
 
     def mk(self, name, cap=None, raw=None):
         img = os.path.join(self.d, name + ".png")
-        open(img, "wb").write(b"x")
+        with open(img, "wb") as f:
+            f.write(b"x")
         if raw is not None:
-            open(img[:-4] + ".txt", "wb").write(raw)
+            with open(img[:-4] + ".txt", "wb") as f:
+                f.write(raw)
         elif cap is not None:
-            open(img[:-4] + ".txt", "w", encoding="utf-8").write(cap)
+            with open(img[:-4] + ".txt", "w", encoding="utf-8") as f:
+                f.write(cap)
         return img
 
     def cap(self, name):
-        return open(os.path.join(self.d, name + ".txt"), encoding="utf-8").read().strip()
+        with open(os.path.join(self.d, name + ".txt"), encoding="utf-8") as f:
+            return f.read().strip()
 
 
 class Parse(unittest.TestCase):
@@ -78,13 +85,15 @@ class Encoding(Base):
         self.assertEqual(cu.read_caption_ex(img), ("censored, 1girl", "bom"))
         r = dataset.batch(self.d, "remove", None, ".txt", tags="censored")
         self.assertEqual(r["changed"], 1)
-        self.assertEqual(open(img[:-4] + ".txt", "rb").read(), b"1girl\n")
+        with open(img[:-4] + ".txt", "rb") as f:
+            self.assertEqual(f.read(), b"1girl\n")
 
     def test_gbk_not_touched(self):
         img = self.mk("a", raw="1girl, 白丝".encode("gbk"))
         r = dataset.batch(self.d, "add", None, ".txt", tags="smile")
         self.assertEqual((r["changed"], r["skipped"]), (0, [img]))
-        self.assertEqual(open(img[:-4] + ".txt", "rb").read(), "1girl, 白丝".encode("gbk"))
+        with open(img[:-4] + ".txt", "rb") as f:
+            self.assertEqual(f.read(), "1girl, 白丝".encode("gbk"))
         with self.assertRaises(ValueError):
             dataset.save_one(self.d, img, "x")
         r = dataset.convert_encoding(self.d, [img], "gb18030")
@@ -172,7 +181,8 @@ class Undo(Base):
     def test_save_conflict(self):
         a = self.mk("a", "1girl\n")
         self.assertTrue(dataset.save_one(self.d, a, "1girl, smile", base="1girl\n")["ok"])
-        open(a[:-4] + ".txt", "w", encoding="utf-8").write("1girl, from tagger\n")
+        with open(a[:-4] + ".txt", "w", encoding="utf-8") as f:
+            f.write("1girl, from tagger\n")
         r = dataset.save_one(self.d, a, "1girl, smile, blush", base="1girl, smile")
         self.assertTrue(r["conflict"])
         self.assertEqual(self.cap("a"), "1girl, from tagger")
@@ -181,8 +191,10 @@ class Undo(Base):
         os.makedirs(os.path.join(self.d, "sub"))
         a = self.mk("a", "1girl")
         b = os.path.join(self.d, "sub", "a.png")
-        open(b, "wb").write(b"y")
-        open(b[:-4] + ".txt", "w").write("2girls")
+        with open(b, "wb") as f:
+            f.write(b"y")
+        with open(b[:-4] + ".txt", "w", encoding="utf-8") as f:
+            f.write("2girls")
         dataset.remove_image(self.d, a)
         dataset.remove_image(self.d, b)
         moved = sorted(os.listdir(os.path.join(self.d, "_已移除")))
@@ -224,23 +236,69 @@ class Lint(Base):
         self.assertEqual(unk[0]["suggest"], ["long hair"])          # 建议按训练集的写法习惯（空格）
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LeadingCapitalTag(unittest.TestCase):
-    """群友反馈：在最前面加「Kinu Nishimura Style」后，整条标签被当成了句子。"""
+    """群友反馈：在最前面加「Kinu Nishimura Style」等提示词后，整条标签被当成了句子。"""
 
-    def test_capital_tag_before_tags(self):
-        tags, text, _ = cu.parse_caption("Kinu Nishimura Style, kasugano sakura, 1girl, solo, school uniform")
-        self.assertEqual(tags[0], "Kinu Nishimura Style")
-        self.assertEqual(len(tags), 5)
-        self.assertEqual(text, "")
+    CASES = [
+        # 原反馈截图完整用例
+        ("Kinu Nishimura Style, kasugano sakura, 1girl, solo, school uniform, blue sailor collar, serafuku, headband, "
+         "sneakers, shoes, sailor collar, short hair, converse, skirt, full body, brown hair, gloves, fingerless gloves, "
+         "fighting stance, brown eyes, clenched hands, socks, legs, white background, simple background",
+         25, ""),
+        # 多个大写多词标签连加到最前
+        ("Kinu Nishimura Style, Street Fighter Alpha, Capcom Official Art, kasugano sakura, 1girl", 5, ""),
+        # 后面紧跟 5 词标签或只有 1 个标签
+        ("Kinu Nishimura Style, kasugano sakura, very long light brown hair, 1girl", 4, ""),
+        ("Kinu Nishimura Style, 1girl", 2, ""),
+        # 单张输入框回车加在末尾，或单独一个画风标签
+        ("1girl, solo, school uniform, Kinu Nishimura Style", 4, ""),
+        ("Kinu Nishimura Style", 1, ""),
+        # 仅首词大写的画风词加在标签串前/后
+        ("Kinu nishimura style, kasugano sakura, 1girl", 3, ""),
+        ("1girl, solo, Kinu nishimura style", 3, ""),
+        # 带缩写点号的大写标签
+        ("Dr. Ratio Style, 1girl, solo", 3, ""),
+        # 混合标注（标签 + 句号 + 自然语言）最前或末尾加画风标签
+        ("Kinu Nishimura Style, 1girl, solo. A girl is standing, looking at viewer.", 3, "A girl is standing, looking at viewer."),
+        ("1girl, Kinu Nishimura Style. A girl is standing, looking at viewer.", 2, "A girl is standing, looking at viewer."),
+        # 真正的自然语言句子（含角色名开头的短分句、无句号短句、触发词接句子）仍保持为句子
+        ("A girl stands in a field, holding a sword, looking at the viewer.", 0,
+         "A girl stands in a field, holding a sword, looking at the viewer."),
+        ("A girl stands in a field, holding a sword, looking at viewer", 0,
+         "A girl stands in a field, holding a sword, looking at viewer"),
+        ("Hatsune Miku stands on stage, holding a glowing microphone.", 0,
+         "Hatsune Miku stands on stage, holding a glowing microphone."),
+        ("k2, Hatsune Miku stands on stage, holding a microphone.", 1,
+         "Hatsune Miku stands on stage, holding a microphone."),
+    ]
 
-    def test_real_sentence_still_sentence(self):
-        tags, text, _ = cu.parse_caption("A girl stands in a field, holding a sword, looking at the viewer.")
-        self.assertEqual(tags, [])
-        self.assertTrue(text.startswith("A girl stands"))
+    def test_capital_tags_and_sentences(self):
+        for cap, want_n, want_text in self.CASES:
+            with self.subTest(cap=cap):
+                tags, text, _ = cu.parse_caption(cap)
+                self.assertEqual(len(tags), want_n)
+                self.assertEqual(text, want_text)
+
+    def test_frontend_editor_js_matches_backend(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("没有 node，跳过前端解析一致性校验")
+        editor_js = os.path.join(ROOT_DIR, "web", "js", "editor.js")
+        with open(editor_js, encoding="utf-8") as f:
+            src = f.read()
+        start = src.index("const CJK_G =")
+        end = src.index("const build =")
+        snippet = src[start:end]
+        script = (
+            snippet
+            + "\nconst cases = " + json.dumps([c[0] for c in self.CASES]) + ";\n"
+            + "console.log(JSON.stringify(cases.map(c => parse(c))));\n"
+        )
+        r = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+        js_res = json.loads(r.stdout)
+        for (cap, _, _), got in zip(self.CASES, js_res):
+            tags, text, sep = cu.parse_caption(cap)
+            self.assertEqual((got["tags"], got["text"], got["sep"]), (tags, text, sep), msg=cap)
 
 
 class SendTypeGuess(unittest.TestCase):
@@ -267,3 +325,7 @@ class SendTypeGuess(unittest.TestCase):
     def test_trigger_features_win(self):
         import launcher_send as ls
         self.assertEqual(ls.guess_type(self._dir(["1girl, blue hair", "1girl, red hair"]), {"features": ["red eyes"]}), "角色")
+
+
+if __name__ == "__main__":
+    unittest.main()
