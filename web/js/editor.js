@@ -187,6 +187,10 @@
       $('#ed-dir').onchange = e => { const v = e.target.value.trim(); if (v && v !== S.dir) P.open(v); };   // 失焦时浏览器会再触发一次 change
       $('#ed-browse').onclick = async () => { const p = await App.pick({ title: '选择训练集', start: S.dir }); if (p) P.open(p); };
       $('#ed-reload').onclick = () => P.open(S.dir, true);
+      // 图片 / 文件夹直接拖进来加到这套训练集（云主机上切块多线上传）
+      App.upload.zone($('#page-editor'), () => (S.dir ? `松手：加到「${App.base(S.dir)}」` : '松手：建成新的训练集'), g => P.addFiles(g.flatMap(x => x.files), g.length === 1 ? g[0].folder : ''));
+      $('#ed-upload').onclick = () => { App.upload.warm(); $('#ed-file').click(); };
+      $('#ed-file').onchange = e => { const f = App.upload.fromInput(e.target.files); e.target.value = ''; if (f.length) P.addFiles(f, ''); };
       $('#ed-search').oninput = e => { S.search = e.target.value.trim().toLowerCase(); clearTimeout(S.srTimer); S.srTimer = setTimeout(() => P.renderThumbs(), 200); };
       $('#ed-sub').onchange = e => { S.sub = e.target.value; P.renderThumbs(); };
       $$('#ed-filter button').forEach(b => b.onclick = () => { S.filter = b.dataset.v; $$('#ed-filter button').forEach(x => x.classList.toggle('on', x === b)); P.renderThumbs(); });
@@ -297,6 +301,18 @@
       else { P.renderTags(); P.renderDetail(); }
     },
     hide() { P.flush(); },
+
+    async addFiles(files, folder) {
+      let dir = S.dir;
+      if (!dir) {   // 还没打开训练集：在训练器的 datasets 里新建一套
+        const n = await App.prompt('新建训练集', '还没打开训练集，给新的起个名字', folder || '');
+        if (!n) return;
+        try { dir = await api('ds.create', { name: n }); await api('editor.load', { dir, ext: ext() }); } catch (e) { App.toast(e.message, 'bad'); return; }
+      }
+      await P.flush();
+      try { await App.upload.send(dir, files); } catch (e) { App.toast(e.message, 'bad'); return; }
+      if (dir === S.dir || !S.dir) P.open(dir, dir === S.dir);
+    },
 
     async open(dir, keep) {
       if (!dir) return;

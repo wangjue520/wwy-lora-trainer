@@ -20,6 +20,7 @@
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M4 18l5-5 3 3 4-4 4 4"/></symbol>
     <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.1-2.1 2.7-2.5z"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10m0 0l-4-4m4 4l4-4"/><path d="M5 19h14"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></symbol>
   </defs>
@@ -39,6 +40,7 @@
       <button class="nav-item" data-page="train"><svg><use href="#i-launch"/></svg><span>启动训练</span></button>
       <button class="nav-item" data-page="model"><svg><use href="#i-models"/></svg><span>模型设置</span></button>
       <button class="nav-item" data-page="params"><svg><use href="#i-settings"/></svg><span>高级参数</span></button>
+      <button class="nav-item" data-page="datasets"><svg><use href="#i-folder"/></svg><span>训练集管理</span></button>
       <button class="nav-item" data-page="crawl"><svg><use href="#i-download"/></svg><span>图片爬取</span></button>
       <button class="nav-item" data-page="tag"><svg><use href="#i-tag"/></svg><span>标签反推</span></button>
       <button class="nav-item" data-page="editor"><svg><use href="#i-edit"/></svg><span>标签编辑</span></button>
@@ -166,6 +168,14 @@
         </div>
       </section>
 
+      <!-- ===== 训练集管理（云主机） ===== -->
+      <section class="page wide" id="page-datasets">
+        <div class="ds-drop"><b>把图片或整个文件夹拖到这里，建成一套新的训练集</b><span class="muted" id="ds-root"></span>
+          <div class="row"><button class="btn btn-primary" id="ds-pickdir">选择文件夹…</button><button class="btn" id="ds-pick">选择图片…</button><button class="btn" id="ds-new">新建空的</button><button class="btn" id="ds-reload">刷新</button><button class="btn" id="ds-trash" hidden>回收站</button></div>
+          <input type="file" id="ds-file" multiple hidden accept="image/*,video/*,.txt,.caption,.json"><input type="file" id="ds-dir" webkitdirectory hidden></div>
+        <div class="ds-list" id="ds-list"></div>
+      </section>
+
       <!-- ===== 04 图片爬取 ===== -->
       <section class="page" id="page-crawl">
         <div class="card">
@@ -264,6 +274,7 @@
           <input type="text" id="ed-dir" style="flex:1;min-width:260px" placeholder="训练集文件夹">
           <button class="btn" id="ed-browse">浏览…</button>
           <button class="btn" id="ed-reload">刷新</button>
+          <button class="btn" id="ed-upload" title="也可以直接把图片或文件夹拖进这一页">添加图片</button><input type="file" id="ed-file" multiple hidden accept="image/*,video/*,.txt,.caption,.json">
           <select id="ed-sub" hidden title="只看某个子文件夹（批量操作也只作用于它）"></select>
           <input type="text" id="ed-search" placeholder="搜索标签 / 文字 / 文件名" style="width:180px">
           <div class="seg" id="ed-filter"><button data-v="all" class="on">全部</button><button data-v="nocap">无标签</button><button data-v="sel">已选</button></div>
@@ -476,6 +487,7 @@
 <div id="toasts"></div>
 
 <script src="js/core.js"></script>
+<script src="js/upload.js"></script>
 <script src="js/charts.js"></script>
 <script src="js/train.js"></script>
 <script src="js/model.js"></script>
@@ -484,6 +496,7 @@
 <script src="js/taginput.js"></script>
 <script src="js/trigger.js"></script>
 <script src="js/send.js"></script>
+<script src="js/datasets.js"></script>
 <script src="js/crawl.js"></script>
 <script src="js/tag.js"></script>
 <script src="js/editor.js"></script>

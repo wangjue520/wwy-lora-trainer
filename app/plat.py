@@ -117,6 +117,13 @@ def browse_roots():
     home = os.path.expanduser("~")
     cands = [home, "/root", "/workspace", "/data", "/mnt", "/opt", "/home", "/"]
     res, seen = [], set()
+    # 云主机上训练集一般放在训练器自己的 datasets 文件夹（桌面「训练集」就是它），放最前面省得一层层点
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for sub, label in (("datasets", "训练器的训练集文件夹"), ("output", "训练器的训练输出")):
+        p = os.path.join(root, sub)
+        if os.path.isdir(p):
+            seen.add(os.path.realpath(p))
+            res.append({"name": f"{p}（{label}）", "path": p})
     for p in cands:
         if not p or not os.path.isdir(p):
             continue

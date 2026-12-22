@@ -18,7 +18,7 @@
   }
 
   const PAGES = {
-    train: ['01 // TRAIN', '启动训练'], model: ['02 // MODEL', '模型设置'], params: ['03 // PARAMS', '高级参数'],
+    train: ['01 // TRAIN', '启动训练'], model: ['02 // MODEL', '模型设置'], params: ['03 // PARAMS', '高级参数'], datasets: ['04 // DATASETS', '训练集管理'],
     crawl: ['04 // CRAWL', '图片爬取'], tag: ['05 // CAPTION', '标签反推'], editor: ['06 // EDITOR', '标签编辑'],
     sample: ['07 // PREVIEW', '训练中测试'], settings: ['08 // SYSTEM', '训练器设置'],
   };
@@ -55,6 +55,9 @@
       $('#global-status').onclick = () => this.go('train');
       $('#restart-btn').onclick = () => this.restart();
       Object.values(this.pages).forEach(p => p.init && p.init());
+      // 页码按侧边栏实际有的项目排（训练集管理只在云主机上出现）
+      if (!this.state.datasets_page) delete PAGES.datasets;
+      $$('.nav-item').forEach((b, i) => { const p = PAGES[b.dataset.page]; if (p) p[0] = p[0].replace(/^\d+/, String(i + 1).padStart(2, '0')); });
       const hash = location.hash.replace('#', '');
       this.go(PAGES[hash] ? hash : (this.draft.model_type ? 'train' : 'model'));
       const tick = this.poll(() => this.tick());
@@ -184,6 +187,8 @@
       // 保存名称是默认的（mylora_旧模型_v1）就换成新底模的默认名，自己改过的才沿用
       if (/^mylora_.*_v\d+(\(\d+\))?$|^my_lora$/.test(old.output_name || '')) delete old.output_name;   // 带「(1)」的是重名时自动加的，也算默认名
       ['dataset_dir', 'output_name'].forEach(k => { if (old[k] && c.params[k] === undefined) c.params[k] = old[k]; });
+      // 还没选底模就先传好 / 打开过训练集：选底模时带过来，不然训练页是空的
+      if (!c.params.dataset_dir && this.draft.editor_dir && this.state.settings.sync_dataset_dir !== false) c.params.dataset_dir = this.draft.editor_dir;
       if (sameModel && oldSpec) {
         const od = this.defaults(oldSpec), fields = Object.fromEntries(this.spec().params.map(f => [f.key, f]));
         const ok = (f, v) => f.type !== 'select' || (f.options || []).some(o => String(Array.isArray(o) ? o[0] : o) === String(v));   // 下拉框只带对方也有的选项
