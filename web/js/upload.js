@@ -190,23 +190,32 @@
     return { done: r.done, failed: r.missing.length, skipped, stopped: stop, error: fatal, seconds: sec, bytes: total, lanes: lanes.length };
   }
 
-  /* 把 el 变成拖放区。onDrop(groups, e)；拖着文件经过时显示 text */
+  /* 把 el 变成拖放区。onDrop(groups, e)；拖着文件经过时显示 text。
+     全页同一时间只有一层提示，里层的区域（训练集卡片）优先。拖着的时候 dragover 一直在来，
+     停了就说明已经松手 / 拖走 / 取消，提示自己收掉：只数 dragenter / dragleave 会漏（落在里层、按 Esc、列表重画），提示就一直盖着 */
+  let hot = null, hotT = 0;
+  const cool = () => { clearTimeout(hotT); if (hot) hot.mask.remove(); hot = null; };
   function zone(el, text, onDrop) {
-    let depth = 0, mask = null;
-    const off = () => { depth = 0; if (mask) mask.remove(); mask = null; };
-    el.addEventListener('dragenter', e => {
+    const over = e => {
       if (!hasFiles(e)) return;
-      e.preventDefault(); depth++;
-      if (!mask) { warm(); mask = h(`<div class="drop-mask"><b>${esc(typeof text === 'function' ? text() : text)}</b></div>`); el.append(mask); }
-    });
-    el.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
-    el.addEventListener('dragleave', e => { if (hasFiles(e) && --depth <= 0) off(); });
+      e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy';
+      if (!hot || hot.el !== el || !hot.mask.isConnected) {
+        cool(); warm();
+        const mask = h(`<div class="drop-mask"><b>${esc(typeof text === 'function' ? text() : text)}</b></div>`);
+        el.append(mask); hot = { el, mask };
+      }
+      clearTimeout(hotT); hotT = setTimeout(cool, 1000);
+    };
+    el.addEventListener('dragenter', over);
+    el.addEventListener('dragover', over);
+    el.addEventListener('dragleave', e => { if (hot && hot.el === el && !el.contains(e.relatedTarget)) cool(); });
     el.addEventListener('drop', async e => {
       if (!hasFiles(e)) return;
-      e.preventDefault(); e.stopPropagation(); off(); warm();
+      e.preventDefault(); e.stopPropagation(); cool(); warm();
       try { const g = await read(e.dataTransfer); if (g.length) await onDrop(g, e); } catch (x) { App.toast(x.message || String(x), 'bad'); }
     });
   }
+  window.addEventListener('drop', cool, true);
   // 拖偏了（没落在拖放区里）：别让浏览器跳去打开那张图
   window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
   window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
