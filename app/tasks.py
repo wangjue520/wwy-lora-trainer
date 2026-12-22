@@ -975,12 +975,22 @@ def list_samples(t):
             m = re.search(r"_(e?)(\d{6})_(\d{2})_(\d{14})(?:_(\d+))?", fn[len(name):])
             if not m:
                 continue
-            try:   # 文件名里的出图时间（本地时间）：不在这个任务训练期间的是同名的别的任务 / 上次训练留下的
-                if not lo <= time.mktime(time.strptime(m.group(4), "%Y%m%d%H%M%S")) <= hi:
-                    continue
-            except (ValueError, OverflowError):
-                pass
-            res.append({"file": os.path.join(d, fn), "name": fn, "epoch": bool(m.group(1)), "num": int(m.group(2)),
+            # 不在这个任务训练期间的是同名的别的任务 / 上次训练留下的。文件修改时间、文件名里的出图时间有一个对得上就算：
+            # 文件名里是引擎进程的本地时间，训练器开着时系统时区变过的话（Windows 程序只在启动时读一次时区），
+            # 两边差好几个小时，只看它会把整组图都当成别人的；修改时间不受时区影响，但复制 / 还原过的文件可能会变
+            fp = os.path.join(d, fn)
+            try:
+                mine = lo <= os.path.getmtime(fp) <= hi
+            except OSError:
+                continue
+            if not mine:
+                try:
+                    mine = lo <= time.mktime(time.strptime(m.group(4), "%Y%m%d%H%M%S")) <= hi
+                except (ValueError, OverflowError):
+                    mine = True
+            if not mine:
+                continue
+            res.append({"file": fp, "name": fn, "epoch": bool(m.group(1)), "num": int(m.group(2)),
                         "prompt": int(m.group(3)), "time": m.group(4), "seed": m.group(5)})
     res.sort(key=lambda x: (x["time"], x["prompt"]))
     return res
@@ -1013,7 +1023,7 @@ def why_no_samples(t):
         d = os.path.join(out, "sample")
         same = [f for f in (os.listdir(d) if os.path.isdir(d) else []) if f.startswith(name + "_")]
         if same:
-            return f"{d} 里有 {len(same)} 张同名测试图，但文件名里的时间不在这次训练期间，没有算作这个任务的（训练时改过系统时间也会这样）。点「打开文件夹」可以直接看。"
+            return f"{d} 里有 {len(same)} 张同名测试图，但出图时间不在这次训练期间，没有算作这个任务的。点「打开文件夹」可以直接看。"
         return f"日志里有出图记录，但 {d} 里已经没有图了，可能被清空、移动或删除。"
     cmd = read(os.path.join(task_dir(t), "commands.txt"))
     if cmd and "--sample_prompts" not in cmd and t.get("model_type") != "moss_native":
