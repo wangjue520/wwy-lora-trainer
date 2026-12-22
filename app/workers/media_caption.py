@@ -148,6 +148,7 @@ class Omni:
         self.proc = getattr(transformers, info["proc"]).from_pretrained(d)
         self.torch = torch
         self.cfg = cfg
+        self.log = log
         log(f"全模态模型已加载：{info['repo']}")
 
     def __call__(self, path, prompt, max_tokens=512):
@@ -169,7 +170,7 @@ class Omni:
         try:
             inputs = self.proc(**kw, fps=float(fps), do_sample_frames=False)
         except Exception as e:  # noqa: BLE001  不同版本的处理器参数不一样：退回默认（按 2 fps 算时间）
-            log(f"（处理器不接受 fps 参数，用默认值：{str(e)[:120]}）")
+            self.log(f"（处理器不接受 fps 参数，用默认值：{str(e)[:120]}）")
             inputs = self.proc(**kw)
         inputs = inputs.to(self.model.device)
         for k, v in list(inputs.items()):
