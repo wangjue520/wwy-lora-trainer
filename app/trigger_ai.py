@@ -226,6 +226,8 @@ def ask_local(job, prompt):
             got["error"] = dd["error"]
         elif "i" in dd:
             got["text"] = dd.get("text") or ""
+        elif dd.get("dl") is not None:   # 第一次用要下模型：进度条照常走
+            job.set_progress(dd["dl"] / dd["total"] if dd.get("total") else None, dd.get("text") or "")
         return False
     try:
         rc = job.run_cmd([py, os.path.join(paths.APP, "workers", "rewrite_worker.py"), cf], cwd=paths.APP,

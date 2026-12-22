@@ -208,7 +208,12 @@
       $('#s-clear').disabled = !t || ['running', 'checking'].includes(t.status);
       if (!t) { el.innerHTML = '<div class="q-empty">开了测试出图的任务训练后，测试图会显示在这里。</div>'; return; }
       let list; try { list = await api('samples.list', { id: t.id }); } catch (e) { return; }
-      if (!list.length) { el.innerHTML = `<div class="q-empty">${t.status === 'running' ? '训练到第一个测试点后会出现测试图…' : '这个任务还没有测试图'}</div>`; return; }
+      if (!list.length) {
+        const why = t.status === 'running' ? '' : await api('samples.why', { id: t.id }).catch(() => '');
+        if (P.task() !== t && (P.task() || {}).id !== t.id) return;   // 查原因期间切到别的任务了
+        el.innerHTML = `<div class="q-empty">${t.status === 'running' ? '训练到第一个测试点后会出现测试图…' : '这个任务还没有测试图'}${why ? '<br>' + esc(why) : ''}</div>`;
+        return;
+      }
       const sig = t.id + ':' + list.map(x => x.name).join('|') + '#' + (t.sample.prompts || []).map(p => p.prompt).join('|');   // 中途改了提示词也要重画行标题
       if (sig === P._gridSig && el.querySelector('table')) return;   // 没有新图就不重画，避免闪烁
       P._gridSig = sig;

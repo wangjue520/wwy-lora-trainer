@@ -1,0 +1,107 @@
+# -*- coding: utf-8 -*-
+"""训练中测试图：间隔比训练还长时改成最后出一组；练完没有图时说得出原因。"""
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
+
+import models  # noqa: E402
+import paths  # noqa: E402
+import tasks  # noqa: E402
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+
+class Interval(Tmp):
+    def args(self, sample=None, **params):
+        ds = os.path.join(self.tmp, "ds")
+        os.makedirs(ds, exist_ok=True)
+        for i in range(10):
+            open(os.path.join(ds, f"{i}.png"), "wb").close()
+        p = dict({"dataset_dir": ds, "repeats": 10, "batch_size": 1, "grad_accum": 1}, **params)   # 每轮 100 步
+        return models.get("anima").sample_interval_args({"params": p, "sample": sample or {}})
+
+    def test_follow_save(self):
+        self.assertEqual(self.args(steps_mode="epochs", epochs=10, save_every_n_epochs=1), ["--sample_every_n_epochs", "1"])
+        self.assertEqual(self.args(steps_mode="epochs", epochs=2, save_every_n_epochs=5), ["--sample_every_n_epochs", "2"])
+        self.assertEqual(self.args(steps_mode="epochs", epochs=4, save_every_n_epochs=0), ["--sample_every_n_epochs", "4"])
+
+    def test_follow_save_by_steps(self):
+        self.assertEqual(self.args(steps_mode="steps", max_train_steps=1000, save_every_n_epochs=2), ["--sample_every_n_epochs", "2"])
+        self.assertEqual(self.args(steps_mode="steps", max_train_steps=150, save_every_n_epochs=2), ["--sample_every_n_steps", "150"])
+
+    def test_custom(self):
+        c = {"follow_save": False}
+        self.assertEqual(self.args(dict(c, every_n_steps=200), steps_mode="epochs", epochs=10), ["--sample_every_n_steps", "200"])
+        self.assertEqual(self.args(dict(c, every_n_steps=2000), steps_mode="epochs", epochs=10), ["--sample_every_n_epochs", "10"])
+        self.assertEqual(self.args(dict(c, every_n_steps=200), steps_mode="steps", max_train_steps=80), ["--sample_every_n_steps", "80"])
+        self.assertEqual(self.args(dict(c, every_n_steps=0, every_n_epochs=0), steps_mode="epochs", epochs=10), [])
+
+    def test_unknown_dataset_keeps_setting(self):
+        self.assertEqual(self.args(steps_mode="steps", max_train_steps=150, save_every_n_epochs=2, dataset_dir=""),
+                         ["--sample_every_n_epochs", "2"])
+
+
+class Why(Tmp):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(paths, "TASKS", os.path.join(self.tmp, "tasks"))
+        p.start()
+        self.addCleanup(p.stop)
+        self.out = os.path.join(self.tmp, "out")
+        os.makedirs(self.out)
+        self.t = {"id": "t1", "status": "done", "model_type": "anima", "output_dir": self.out, "created": time.time(),
+                  "finished": time.time(), "params": {"output_name": "luoxi lora_anima_v1"},
+                  "sample": {"enabled": True, "prompts": [{"prompt": "1girl"}]}, "epochs_total": 3, "steps_total": 300}
+        os.makedirs(tasks.task_dir(self.t), exist_ok=True)
+        self.put("commands.txt", "--sample_prompts x --sample_every_n_epochs 1")
+
+    def put(self, name, text):
+        with open(os.path.join(tasks.task_dir(self.t), name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def why(self):
+        return tasks.why_no_samples(self.t)
+
+    def test_name_with_space_is_listed(self):
+        os.makedirs(os.path.join(self.out, "sample"))
+        fn = f"luoxi lora_anima_v1_e000001_00_{time.strftime('%Y%m%d%H%M%S')}_42.png"
+        open(os.path.join(self.out, "sample", fn), "wb").close()
+        self.assertEqual([x["name"] for x in tasks.list_samples(self.t)], [fn])
+
+    def test_reasons(self):
+        self.assertIn("没有出图记录", self.why())
+        self.put("commands.txt", "--sample_prompts x --sample_every_n_epochs 5")
+        self.assertIn("一共只练了 3 轮", self.why())
+        self.put("commands.txt", "--sample_prompts x --sample_every_n_steps 500")
+        self.assertIn("一共只练了 300 步", self.why())
+        self.put("commands.txt", "--sample_prompts x")
+        self.assertIn("没有设置出图间隔", self.why())
+        self.put("commands.txt", "train.py")
+        self.assertIn("没有出测试图的参数", self.why())
+        self.put("train.log", "INFO  Generating sample    x.py:1\n   images at step 1\n")
+        self.assertIn("已经没有图了", self.why())
+        os.makedirs(os.path.join(self.out, "sample"))
+        open(os.path.join(self.out, "sample", "luoxi lora_anima_v1_e000001_00_20200101000000_42.png"), "wb").close()
+        self.assertIn("1 张同名测试图", self.why())
+        self.put("train.log", "[lora] 新测试提示词编码失败，这几张测试图会跳过：boom\n")
+        self.assertIn("boom", self.why())
+        shutil.rmtree(self.out)
+        self.assertIn("保存位置不在了", self.why())
+        self.t["sample"]["prompts"] = [{"prompt": " "}]
+        self.assertIn("是空的", self.why())
+        self.t["status"] = "running"
+        self.assertEqual(self.why(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

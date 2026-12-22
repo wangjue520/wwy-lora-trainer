@@ -151,6 +151,39 @@ def is_verified(local_dir):
         return False
 
 
+def drop_hub_leftovers(job, local_dir):
+    """删掉 huggingface_hub 留下的半截文件（<目录>/.cache/huggingface/download/*.incomplete）。
+    新版的临时文件名每次都不一样，谁也接不上，只会占硬盘（大模型一个就几 GB），还会让模型被当成没下完。"""
+    d = os.path.join(local_dir, ".cache", "huggingface", "download")
+    size = 0
+    for dp, _, fs in os.walk(d):
+        for f in fs:
+            if f.endswith(".incomplete"):
+                fp = os.path.join(dp, f)
+                try:
+                    n = os.path.getsize(fp)
+                    os.remove(fp)
+                    size += n
+                except OSError:   # 别的程序正在用
+                    pass
+    if size > 100 << 20:
+        job.write(f"清掉了以前没下完、已经接不上的临时文件，腾出 {size / 1e9:.2f} GB")
+
+
+def weights_complete(d):
+    """config.json 在、权重分片齐全（只看文件在不在，不比哈希）。"""
+    if not os.path.isfile(os.path.join(d, "config.json")):
+        return False
+    try:
+        with open(os.path.join(d, "model.safetensors.index.json"), encoding="utf-8") as f:
+            shards = set((json.load(f).get("weight_map") or {}).values())
+        return bool(shards) and all(os.path.isfile(os.path.join(d, s)) for s in shards)
+    except FileNotFoundError:
+        return any(f.endswith(".safetensors") for f in os.listdir(d))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def download_repo(job, repo, local_dir, patterns=None):
     """把模型仓库里需要的文件下到 local_dir（反推模型等多文件仓库）。已经下好、大小和 sha256 都对得上的文件跳过。
     用仓库里最大的文件测一次线路，所有文件共用；大文件多连接分块下载，出错 / 变慢自动换线路。
@@ -158,6 +191,7 @@ def download_repo(job, repo, local_dir, patterns=None):
     不对就删掉换线路重下。都对了写 .lora_complete 标记，反推进程看到它就不再联网检查。"""
     import fnmatch
     os.makedirs(local_dir, exist_ok=True)
+    drop_hub_leftovers(job, local_dir)
     mark = os.path.join(local_dir, MARK)
     files = netpick.list_repo_files_sha(repo)
     files = [f for f in files if not patterns or any(fnmatch.fnmatch(f[0], pt) for pt in patterns)]

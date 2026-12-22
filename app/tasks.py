@@ -984,3 +984,50 @@ def list_samples(t):
                         "prompt": int(m.group(3)), "time": m.group(4), "seed": m.group(5)})
     res.sort(key=lambda x: (x["time"], x["prompt"]))
     return res
+
+
+def why_no_samples(t):
+    """练完了却没有测试图：从任务记录、训练命令、日志和保存位置里找原因，返回一句给用户看的话（找不到返回通用说明）。"""
+    def read(p):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    if t.get("status") in ("queued", "checking", "running", "blocked"):
+        return ""
+    if not [x for x in (t.get("sample") or {}).get("prompts") or [] if (x.get("prompt") or "").strip()]:
+        return "这个任务加入队列时测试提示词是空的，所以没有出图。填好提示词后，下一个加入队列的任务会出。"
+    out = t.get("output_dir") or ""
+    if not os.path.isdir(out):
+        return f"保存位置不在了（被移动、改名或删除）：{out}"
+    logtxt = read(log_path(t))
+    logtxt = logtxt[max(0, logtxt.rfind(" 开始任务：")):]   # 同一个任务重新练过时只看最后一次
+    drawn = re.search(r"generating\s+sample", logtxt, re.I)   # 引擎按窗口宽度折行，中间可能不止一个空格
+    skipped = re.search(r"新测试提示词编码失败[^\n]*", logtxt)
+    if skipped or re.search(r"Cannot\s+encode\s+prompt", logtxt):
+        return "训练时测试提示词没能编码，测试图被跳过了。" + (f"日志：{skipped.group(0)}" if skipped else "")
+    if drawn:
+        name = (t.get("params") or {}).get("output_name") or "lora"
+        d = os.path.join(out, "sample")
+        same = [f for f in (os.listdir(d) if os.path.isdir(d) else []) if f.startswith(name + "_")]
+        if same:
+            return f"{d} 里有 {len(same)} 张同名测试图，但文件名里的时间不在这次训练期间，没有算作这个任务的（训练时改过系统时间也会这样）。点「打开文件夹」可以直接看。"
+        return f"日志里有出图记录，但 {d} 里已经没有图了，可能被清空、移动或删除。"
+    cmd = read(os.path.join(task_dir(t), "commands.txt"))
+    if cmd and "--sample_prompts" not in cmd and t.get("model_type") != "moss_native":
+        return "这次训练的命令里没有出测试图的参数：这个底模的训练引擎不支持训练中出图，或者加入队列后关掉了测试出图。"
+    m = re.search(r"--sample_every_n_(epochs|steps) (\d+)", cmd)
+    if m:
+        prog = t.get("progress") or {}
+        try:
+            total = int(t.get("epochs_total") or 0) if m.group(1) == "epochs" else int(t.get("steps_total") or prog.get("total") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        unit = "轮" if m.group(1) == "epochs" else "步"
+        if total and int(m.group(2)) > total:
+            return f"出图间隔是每 {m.group(2)} {unit}，这次一共只练了 {total} {unit}，没到第一个出图点就结束了。把间隔改小再练。"
+    elif cmd and "--sample_at_first" not in cmd:
+        return "没有设置出图间隔（每几步、每几轮都是 0），所以没有出图。"
+    return "日志里没有出图记录，也没找到明确原因。可以把这个任务的训练日志发给作者看：" + log_path(t)

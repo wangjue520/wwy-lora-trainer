@@ -456,10 +456,13 @@ def _vlm_complete(d):
     """自然语言模型目录下完了没有：有下载完成标记（训练器 / 启动器的下载器都会写），或者 config.json 和权重分片都在。"""
     if not os.path.isfile(os.path.join(d, "config.json")):
         return False
+    # 有完成标记时不看 .incomplete：那是 huggingface_hub 换线路时留下的废文件，模型后来已经下全、校验过了
+    marked = os.path.isfile(os.path.join(d, ".lora_complete"))
+    bad = (".part",) if marked else (".part", ".incomplete")
     for dp, _, fs in os.walk(d):
-        if any(f.endswith((".part", ".incomplete")) for f in fs):
+        if any(f.endswith(bad) for f in fs):
             return False
-    if os.path.isfile(os.path.join(d, ".lora_complete")):
+    if marked:
         return True
     idx = _read_json(os.path.join(d, "model.safetensors.index.json"), None)
     if idx:

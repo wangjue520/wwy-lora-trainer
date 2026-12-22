@@ -1,0 +1,158 @@
+# -*- coding: utf-8 -*-
+"""反推 / 改写 / 翻译子进程下模型：断了接着下、不重复下，进度不超过 100%，清掉 huggingface_hub 留下的半截文件。
+
+用本机 HTTP 服务器，不联网。运行：python -m unittest discover -s tests"""
+import hashlib
+import http.server
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app")
+sys.path.insert(0, APP)
+sys.path.insert(0, os.path.join(APP, "workers"))
+
+import downloader  # noqa: E402
+import netpick  # noqa: E402
+import scanner  # noqa: E402
+import tag_worker as tw  # noqa: E402
+
+MB = 1 << 20
+BIG = bytes(range(256)) * 4096 * 12          # 12 MB
+FILES = {"config.json": b"{}", "model.bin": BIG}
+REPO = "someone/Some-Model"
+LEFT = os.path.join(".cache", "huggingface", "download", "x.8a163161.incomplete")
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.sent = 0            # 一共发出去的正文字节
+        self.budget = None       # 还能发多少字节，用完就断开（模拟断线）
+        self.lock = threading.Lock()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        data = FILES[self.path.rsplit("/", 1)[1]]
+        m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
+        a, b = (int(m.group(1)), int(m.group(2) or len(data) - 1)) if m else (0, len(data) - 1)
+        self.send_response(206 if m else 200)
+        if m:
+            self.send_header("Content-Range", f"bytes {a}-{b}/{len(data)}")
+        self.send_header("Content-Length", str(b - a + 1))
+        self.end_headers()
+        s = self.server
+        for i in range(a, b + 1, 65536):
+            part = data[i:min(b + 1, i + 65536)]
+            with s.lock:
+                if s.budget is not None:
+                    if s.budget <= 0:
+                        self.close_connection = True
+                        return
+                    s.budget -= len(part)
+                s.sent += len(part)
+            try:
+                self.wfile.write(part)
+            except OSError:
+                return
+
+
+class Fetch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.srv = Server()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.local = os.path.join(self.tmp, REPO.replace("/", "__"))
+        self.events, self.logs = [], []
+        base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        listing = [(n, len(d), hashlib.sha256(d).hexdigest()) for n, d in FILES.items()]
+        for p in (mock.patch.object(netpick, "list_repo_files_sha", return_value=listing),
+                  mock.patch.object(netpick, "rank_hf", side_effect=lambda r, f: [
+                      {"name": "本机", "url": f"{base}/{f}", "proxy": "", "speed": 1e6}]),
+                  mock.patch.object(netpick, "record"),
+                  mock.patch.object(downloader, "_same_route_url", side_effect=lambda u, r, f: f"{base}/{f}"),
+                  mock.patch.object(downloader, "CHUNK", MB),
+                  mock.patch.object(downloader, "CONNECTIONS", 2),   # 续传以块为单位：连接少，断线时才一定有下完的块
+                  mock.patch.object(downloader.time, "sleep"),
+                  mock.patch.object(tw, "emit", side_effect=lambda **k: self.events.append(k)),
+                  mock.patch.object(tw, "log", side_effect=lambda *a: self.logs.append(" ".join(map(str, a))))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def put(self, rel, data=b"x"):
+        p = os.path.join(self.local, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def test_resumes_instead_of_starting_over(self):
+        self.srv.budget = 7 * MB
+        with self.assertRaises(RuntimeError):
+            tw.fetch(REPO, self.tmp)
+        self.assertTrue(os.path.isfile(os.path.join(self.local, "model.bin.part")))
+        first, self.srv.budget = self.srv.sent, None
+        self.assertEqual(tw.fetch(REPO, self.tmp), self.local)
+        with open(os.path.join(self.local, "model.bin"), "rb") as f:
+            self.assertEqual(f.read(), BIG)
+        self.assertLess(self.srv.sent - first, len(BIG))   # 第二次只下剩下的
+        self.assertTrue(any("续传" in x for x in self.logs), self.logs)
+        self.assertTrue(downloader.is_verified(self.local))
+
+    def test_progress_never_over_100(self):
+        self.put(LEFT, b"0" * (3 * MB))   # 以前留下的半截文件不能算进进度
+        with mock.patch.object(tw._DlJob, "set_progress", autospec=True,
+                               side_effect=lambda s, p, text="": self.events.append({"dl": p, "text": text})):
+            tw.fetch(REPO, self.tmp)
+        ps = [e["dl"] for e in self.events if "dl" in e]
+        self.assertTrue(ps)
+        self.assertLessEqual(max(ps), 1.0)
+        self.assertFalse(os.path.exists(os.path.join(self.local, LEFT)))
+
+    def test_finished_model_needs_no_network(self):
+        tw.fetch(REPO, self.tmp)
+        n = self.srv.sent
+        netpick.list_repo_files_sha.side_effect = AssertionError("不该联网")
+        self.assertEqual(tw.fetch(REPO, self.tmp), self.local)
+        self.assertEqual(self.srv.sent, n)
+
+    def test_offline_uses_complete_files_without_mark(self):
+        netpick.list_repo_files_sha.side_effect = RuntimeError("断网")
+        self.put("config.json", b"{}")
+        with self.assertRaises(RuntimeError):
+            tw.fetch(REPO, self.tmp)
+        self.put("model.safetensors.index.json", json.dumps({"weight_map": {"a": "m1.safetensors", "b": "m2.safetensors"}}).encode())
+        self.put("m1.safetensors")
+        with self.assertRaises(RuntimeError):
+            tw.fetch(REPO, self.tmp)
+        self.put("m2.safetensors")
+        self.assertEqual(tw.fetch(REPO, self.tmp), self.local)
+
+    def test_scanner_ignores_leftovers_only_when_marked(self):
+        self.put("config.json", b"{}")
+        self.put("model.safetensors")
+        self.put(LEFT)
+        self.assertFalse(scanner._vlm_complete(self.local))
+        self.put(downloader.MARK, b"{}")
+        self.assertTrue(scanner._vlm_complete(self.local))
+        self.put("model.safetensors.part")
+        self.assertFalse(scanner._vlm_complete(self.local))
+
+
+if __name__ == "__main__":
+    unittest.main()

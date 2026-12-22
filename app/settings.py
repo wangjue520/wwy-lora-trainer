@@ -173,7 +173,7 @@ def gpu_list():
 
 def child_env(extra=None, net=False):
     """给训练 / 反推子进程用的环境变量。net=True：子进程要从 HuggingFace 下载东西（反推模型），
-    先测速选线路（镜像 / 官方 × 直连 / 代理），把排好序的线路通过 LORA_HF_ROUTES 交给子进程，失败时它会自己换。"""
+    先测速，把最快的线路（镜像 / 官方 × 直连 / 代理）设成默认。模型本身由训练器的下载器下，它自己选线路、换线路。"""
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -199,13 +199,11 @@ def child_env(extra=None, net=False):
         # 反推这类要加载 HuggingFace 模型的进程：transformers 5.25 起必装 kernels 包、默认去 HF 拿预编译内核
         # （kernels-community/activation），拿不到模型就加载不了。这只是可选加速，固定关掉
         env["USE_HUB_KERNELS"] = "0"
-        import json as _json
         import netpick
         r = netpick.best_hf()
         if r:
             env["HF_ENDPOINT"] = r[0][0]
             env = netpick.proxy_env(env, r[0][1])
-            env["LORA_HF_ROUTES"] = _json.dumps(r)
     if extra:
         env.update(extra)
     return env
