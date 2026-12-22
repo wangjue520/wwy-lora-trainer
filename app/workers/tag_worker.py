@@ -8,7 +8,6 @@ import json
 import logging
 import re
 import os
-import threading
 import sys
 import time
 import traceback
@@ -67,130 +66,42 @@ def log(*a):
     print(*a, flush=True)
 
 
+class _DlJob:
+    """给 downloader 用的作业对象：说明写进日志，进度每 2 秒报一次（dl / total / text，界面只更新进度条、不写日志）。"""
+    stop_flag = False   # 点「停止」时整个进程会被结束，这里不用管
+
+    def __init__(self, name):
+        self.name, self.last = name, 0.0
+
+    def write(self, s):
+        log(s)
+
+    def set_progress(self, p, text=""):
+        now = time.time()
+        if now - self.last >= 2:
+            self.last = now
+            emit(dl=p, total=1, text=f"下载模型 {self.name}：{text}")
+
+
 def fetch(repo, models_dir, patterns=None, local=None):
-    """下载 / 复用 HuggingFace 模型到 models/taggers/<repo 名>（或指定的 local 目录）。"""
+    """下载 / 复用 HuggingFace 模型到 models/taggers/<repo 名>（或指定的 local 目录）。
+
+    用训练器自己的下载器：分块续传，换线路、停了再开都接着下。以前用 huggingface_hub，它新版每次启动都另建一个
+    临时文件从头下，换一次线路就白下几个 GB，留下的半截文件还算进进度里（显示成 20 / 17 GB、剩余 0 秒却一直在下）。"""
+    import downloader
     local = local or os.path.join(models_dir, repo.replace("/", "__"))
-    if os.path.isfile(os.path.join(local, ".lora_complete")):   # 训练器已经用多连接下载器下好了，不用再联网检查
+    if os.path.isfile(os.path.join(local, downloader.MARK)):   # 已经下好了，不用再联网检查
         log(f"使用已下载的模型：{local}")
         return local
     emit(stage="download", text=f"下载 / 检查模型 {repo}")
-    # 训练器测好速排好序的线路（镜像 / 官方 × 直连 / 代理），一条失败换下一条；没有就按 HF_ENDPOINT 来
     try:
-        routes = json.loads(os.environ.get("LORA_HF_ROUTES") or "[]")
-    except ValueError:
-        routes = []
-    routes = routes or [[os.environ.get("HF_ENDPOINT", "https://huggingface.co"), None]]
-    stop = threading.Event()
-    _DL["total"] = 0
-    threading.Thread(target=_dl_progress, args=(repo, local, patterns, routes[0][0], stop), daemon=True).start()
-    try:
-        return _fetch_routes(repo, local, patterns, routes)
-    finally:
-        stop.set()
-
-
-_DL = {"total": 0}   # 要下载的总字节数（进度线程查到后填进来，看门狗用它判断还剩多少）
-
-
-def _dir_size(d):
-    n = 0
-    for dp, _, fs in os.walk(d):
-        for f in fs:
-            try:
-                n += os.path.getsize(os.path.join(dp, f))
-            except OSError:
-                pass
-    return n
-
-
-def _dl_progress(repo, local, patterns, endpoint, stop):
-    """huggingface_hub 下大文件时只显示「第几个文件」，这里按文件夹大小报「已下载 / 总大小 · 速度」。"""
-    import fnmatch
-    total = 0
-    try:
-        from huggingface_hub import HfApi
-        info = HfApi(endpoint=endpoint).model_info(repo, files_metadata=True)
-        for s in info.siblings or []:
-            if not patterns or any(fnmatch.fnmatch(s.rfilename, p) for p in patterns):
-                total += s.size or 0
-    except Exception:
-        pass
-    _DL["total"] = total
-    base = _dir_size(local) if os.path.isdir(local) else 0
-    t0, last = time.time(), base
-    while not stop.wait(2):
-        cur = _dir_size(local) if os.path.isdir(local) else 0
-        speed = (cur - base) / max(0.1, time.time() - t0)
-        if cur == last and cur >= total > 0:
-            continue
-        last = cur
-        txt = f"下载模型 {repo.split('/')[-1]}：{cur / 1e9:.2f}" + (f" / {total / 1e9:.2f}" if total else "") + f" GB · {speed / 1e6:.1f} MB/s"
-        if total and speed > 0:
-            eta = max(0, total - cur) / speed
-            txt += f" · 剩余 {int(eta // 60)} 分 {int(eta % 60)} 秒"
-        emit(dl=cur, total=total, text=txt)
-
-
-SLOW_BPS = 1 << 20     # 持续低于 1 MB/s 算太慢（还有别的线路时换掉）
-SLOW_WINDOW = 45       # 按最近 45 秒的平均速度判断
-STALL_SEC = 90         # 90 秒一个字节都没下到 = 卡死
-
-_CHILD = """import json, sys
-from huggingface_hub import snapshot_download
-snapshot_download(sys.argv[1], local_dir=sys.argv[2], allow_patterns=json.loads(sys.argv[3]) or None, endpoint=sys.argv[4])
-"""
-
-
-def _fetch_routes(repo, local, patterns, routes):
-    """按线路顺序下载。每条线路在子进程里跑：出错、卡死、或者明显太慢（测速时快、真下起来慢的线路很常见）
-    就结束子进程换下一条；huggingface_hub 会接着上次没下完的部分继续，不会从头下。"""
-    import subprocess
-    from collections import deque
-    last = None
-    for i, (ep, proxy) in enumerate(routes):
-        more = i + 1 < len(routes)
-        env = dict(os.environ, HF_HUB_DISABLE_PROGRESS_BARS="1", PYTHONIOENCODING="utf-8")
-        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"):
-            env.pop(k, None)
-        if proxy:
-            env["HTTP_PROXY"] = env["HTTPS_PROXY"] = proxy
-        else:
-            env["NO_PROXY"] = "*"
-        log(f"准备模型 {repo}（{ep}，{'代理 ' + proxy if proxy else '直连'}）…")
-        p = subprocess.Popen([sys.executable, "-c", _CHILD, repo, local, json.dumps(patterns or []), ep], env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        tail = deque(maxlen=20)
-        threading.Thread(target=lambda: [tail.append(x.rstrip()) for x in p.stdout], daemon=True).start()
-        t0 = time.time()
-        hist = deque()           # (时间, 已下载字节)
-        moved = t0
-        why = ""
-        while p.poll() is None:
-            time.sleep(3)
-            now, cur = time.time(), _dir_size(local) if os.path.isdir(local) else 0
-            if hist and cur > hist[-1][1]:
-                moved = now
-            hist.append((now, cur))
-            while hist and now - hist[0][0] > SLOW_WINDOW:
-                hist.popleft()
-            if now - moved > STALL_SEC:
-                why = f"{STALL_SEC} 秒没有下载到数据"
-            elif more and now - t0 > SLOW_WINDOW + 15 and len(hist) > 2:
-                bps = (hist[-1][1] - hist[0][1]) / max(1.0, hist[-1][0] - hist[0][0])
-                left = _DL["total"] - cur if _DL["total"] else 1 << 30
-                if bps < SLOW_BPS and left > 100 << 20:
-                    why = f"速度只有 {bps / 1e6:.2f} MB/s"
-            if why:
-                p.kill()
-                p.wait()
-                break
-        if not why and p.returncode == 0:
+        return downloader.download_repo(_DlJob(repo.split("/")[-1]), repo, local, patterns)
+    except Exception as e:
+        # 以前用 huggingface_hub 下全的模型没有完成标记；断网时查不了官方文件列表，文件齐全就照常用
+        if not patterns and downloader.weights_complete(local):
+            log(f"⚠ 联网检查没成功（{e}），本地文件是全的，直接使用：{local}")
             return local
-        err = why or (next((x for x in reversed(tail) if "Error" in x), "") or (tail[-1] if tail else f"退出码 {p.returncode}"))
-        last = err
-        if more:
-            log(f"⚠ 这条线路{'太慢' if why.startswith('速度') else ('卡住了' if why else '下载失败')}（{err[:160]}），换下一条线路，已下载的部分接着下")
-    raise RuntimeError(f"模型 {repo} 所有线路都下载失败：{last}")
+        raise
 
 
 # ---------------- WD14 ----------------

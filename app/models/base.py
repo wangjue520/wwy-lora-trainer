@@ -166,24 +166,45 @@ class ModelSpec:
         return line
 
     def sample_interval_args(self, task):
-        """测试出图间隔。默认跟随「每几轮保存一次」：每存一个 LoRA 就出一组图，测试图和存下来的文件一一对应。"""
+        """测试出图间隔。默认跟随「每几轮保存一次」：每存一个 LoRA 就出一组图，测试图和存下来的文件一一对应。
+        间隔比整个训练还长时（例如每 2 轮一次、总步数却不到 2 轮）引擎一张都不出，也不报错，这时改成训练结束出一组。"""
         smp = task.get("sample") or {}
         p = dict(self.defaults())
         p.update(task.get("params") or {})
         if smp.get("follow_save", True):
             n = int(p.get("save_every_n_epochs") or 0)
-            if n > 0:
+            if n > 0 and not self._longer_than_training(p, epochs=n):
                 return ["--sample_every_n_epochs", str(n)]
-            # 只保存最终结果：只在训练结束时出一组
-            if p.get("steps_mode") == "steps":
-                return ["--sample_every_n_steps", str(int(p.get("max_train_steps") or 1))]
-            return ["--sample_every_n_epochs", str(int(p.get("epochs") or 1))]
+            return self._sample_at_end(p)   # 只保存最终结果：只在训练结束时出一组
+        ns, ne = int(smp.get("every_n_steps") or 0), int(smp.get("every_n_epochs") or 0)
+        # 两个都填时引擎只看轮数
+        if (ne > 0 and self._longer_than_training(p, epochs=ne)) or (ne <= 0 < ns and self._longer_than_training(p, steps=ns)):
+            return self._sample_at_end(p)
         a = []
-        if int(smp.get("every_n_steps") or 0) > 0:
-            a += ["--sample_every_n_steps", str(int(smp["every_n_steps"]))]
-        if int(smp.get("every_n_epochs") or 0) > 0:
-            a += ["--sample_every_n_epochs", str(int(smp["every_n_epochs"]))]
+        if ns > 0:
+            a += ["--sample_every_n_steps", str(ns)]
+        if ne > 0:
+            a += ["--sample_every_n_epochs", str(ne)]
         return a
+
+    @staticmethod
+    def _sample_at_end(p):
+        if p.get("steps_mode") == "steps":
+            return ["--sample_every_n_steps", str(int(p.get("max_train_steps") or 1))]
+        return ["--sample_every_n_epochs", str(int(p.get("epochs") or 1))]
+
+    def _longer_than_training(self, p, epochs=0, steps=0):
+        """这个间隔是不是比整个训练还长。每轮步数按训练集估算，估不出来（训练集不在、视频训练集）时算不长，照原样交给引擎。"""
+        by_steps = p.get("steps_mode") == "steps"
+        if epochs and not by_steps:
+            return epochs > int(p.get("epochs") or 1)
+        if steps and by_steps:
+            return steps > int(p.get("max_train_steps") or 1)
+        if self.media != "image":   # 一段视频会切成几段练，按文件数估不准
+            return False
+        est = estimate_steps(p, dataset_subsets(p.get("dataset_dir"), int(p.get("repeats") or 1), p.get("use_folder_repeats", True)))
+        spe = est["steps_per_epoch"]
+        return bool(spe) and (epochs * spe if epochs else steps) > est["total_steps"]
 
     def to_dict(self):
         params = self.params()

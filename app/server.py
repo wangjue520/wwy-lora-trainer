@@ -835,6 +835,13 @@ def _samples_list(a):
     return tasks.list_samples(t)
 
 
+@api("samples.why")
+def _samples_why(a):
+    """练完却没有测试图时，说明原因。"""
+    t = tasks.get(a["id"])
+    return tasks.why_no_samples(t) if t else ""
+
+
 @api("samples.clear")
 def _samples_clear(a):
     t = tasks.get(a["id"])
@@ -920,6 +927,8 @@ def _editor_rewrite(a):
                     job.write(f"[失败] {os.path.basename(dd['file'])}：{dd['error']}")
                 else:
                     write(job, dd["file"], dd.get("text"), st)
+            elif dd.get("dl") is not None:   # 模型下载进度（不写日志，只更新进度条）
+                job.set_progress(dd["dl"] / dd["total"] if dd.get("total") else None, dd.get("text") or "")
             elif dd.get("text"):
                 job.write(dd["text"])
             return False

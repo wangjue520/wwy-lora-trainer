@@ -90,6 +90,8 @@ def _run_local(job, todo, model, quant):
             _put(d["src"], d["zh"])
             n[0] += 1
             job.set_progress(n[0] / len(todo), f"{n[0]} / {len(todo)}")
+        elif d.get("dl") is not None:   # 模型下载进度（不写日志，只更新进度条）
+            job.set_progress(d["dl"] / d["total"] if d.get("total") else None, d.get("text") or "")
         elif d.get("text"):
             job.set_progress(job.progress, d["text"])
             job.write(d["text"])
