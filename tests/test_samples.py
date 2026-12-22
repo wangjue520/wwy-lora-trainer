@@ -78,6 +78,20 @@ class Why(Tmp):
         open(os.path.join(self.out, "sample", fn), "wb").close()
         self.assertEqual([x["name"] for x in tasks.list_samples(self.t)], [fn])
 
+    def test_listed_when_trainer_timezone_differs_from_engine(self):
+        """训练器开着时系统时区变了：文件名里的时间和训练器算的差 7 小时，图照样要列出来；真正的旧图不列"""
+        d = os.path.join(self.out, "sample")
+        os.makedirs(d)
+        now = time.time()
+        name = "luoxi lora_anima_v1_e%06d_00_%s_42.png"
+        off = name % (1, time.strftime("%Y%m%d%H%M%S", time.localtime(now + 7 * 3600)))
+        old = name % (2, time.strftime("%Y%m%d%H%M%S", time.localtime(now - 86400)))
+        copied = name % (3, time.strftime("%Y%m%d%H%M%S", time.localtime(now)))
+        for fn, mt in ((off, now), (old, now - 86400), (copied, now + 86400)):
+            open(os.path.join(d, fn), "wb").close()
+            os.utime(os.path.join(d, fn), (mt, mt))
+        self.assertEqual({x["name"] for x in tasks.list_samples(self.t)}, {off, copied})
+
     def test_reasons(self):
         self.assertIn("没有出图记录", self.why())
         self.put("commands.txt", "--sample_prompts x --sample_every_n_epochs 5")
@@ -91,7 +105,9 @@ class Why(Tmp):
         self.put("train.log", "INFO  Generating sample    x.py:1\n   images at step 1\n")
         self.assertIn("已经没有图了", self.why())
         os.makedirs(os.path.join(self.out, "sample"))
-        open(os.path.join(self.out, "sample", "luoxi lora_anima_v1_e000001_00_20200101000000_42.png"), "wb").close()
+        old = os.path.join(self.out, "sample", "luoxi lora_anima_v1_e000001_00_20200101000000_42.png")
+        open(old, "wb").close()
+        os.utime(old, (1577836800, 1577836800))
         self.assertIn("1 张同名测试图", self.why())
         self.put("train.log", "[lora] 新测试提示词编码失败，这几张测试图会跳过：boom\n")
         self.assertIn("boom", self.why())
