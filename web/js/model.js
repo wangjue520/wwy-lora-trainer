@@ -148,7 +148,7 @@
         const box = h(`<div class="slot"><div class="slot-head"><b>${esc(s.label)}</b>${s.required ? '' : '<span class="badge">可选</span>'}${cands.length > 1 ? `<span class="badge">找到 ${cands.length} 个可用的</span>` : ''}
           <span class="slot-state"></span><span class="muted slot-help">${esc(s.help || '')}</span></div>
           <div class="row">${grouped ? '<div class="grow" data-mp></div>' : `<select class="grow">${s.required ? '' : '<option value="">（不使用）</option>'}${!inList && curPath ? `<option value="${esc(curPath)}" selected>自选：${esc(curPath)}</option>` : ''}${optsHtml}${!cands.length && !curPath ? '<option value="">没有找到匹配的文件</option>' : ''}</select>`}
-          <button class="btn" data-pick>自选文件…</button><button class="btn" data-open title="在资源管理器中显示">📁</button></div>
+          <button class="btn" data-pick>自选文件…</button><button class="btn" data-open data-desk title="在资源管理器中显示">📁</button></div>
           <div class="hint" data-path></div><div class="row" data-dl style="margin-top:8px;flex-wrap:wrap"></div></div>`);
         const sel = box.querySelector('select'), state = box.querySelector('.slot-state'), ph = box.querySelector('[data-path]');
         const upd = () => {
@@ -165,7 +165,7 @@
         if (grouped)   // 主模型用可搜索的选择器（带预览图、Civitai 名称），模型多的时候好挑
           ModelPicker(box.querySelector('[data-mp]'), { items: cands, value: curPath, allowNone: !s.required, groups: GROUPS, onChange: setModel });
         else sel.onchange = () => setModel(sel.value);
-        box.querySelector('[data-open]').onclick = () => c.models[s.key] && api('fs.open', { path: c.models[s.key] });
+        box.querySelector('[data-open]').onclick = () => App.openDir(c.models[s.key]);
         box.querySelector('[data-pick]').onclick = async () => {
           const f = await App.pick({ title: `选择${s.label}`, dir: false, exts: ['.safetensors', '.sft'], start: c.models[s.key] || '' });
           if (!f) return;

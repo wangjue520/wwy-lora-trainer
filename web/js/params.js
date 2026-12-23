@@ -56,14 +56,14 @@
       input.onchange = () => { const o = f.options.find(o => String(o[0]) === input.value); set(o ? o[0] : input.value); };
       wrap.querySelector('label').after(input);
     } else if (f.type === 'dir' || f.type === 'file') {
-      input = h(`<div class="row"><input type="text" class="grow"><button class="btn">浏览…</button>${f.type === 'dir' ? '<button class="btn" data-open>打开</button>' : ''}</div>`);
+      input = h(`<div class="row"><input type="text" class="grow"><button class="btn">浏览…</button>${f.type === 'dir' ? '<button class="btn" data-open data-desk>打开</button>' : ''}</div>`);
       const t = input.querySelector('input'); t.value = v || '';
       t.onchange = () => set(t.value.trim());
       input.querySelector('.btn').onclick = async () => {
         const r = await App.pick({ title: f.label, dir: f.type === 'dir', exts: f.type === 'file' ? ['.safetensors'] : null, start: t.value });
         if (r) { t.value = r; set(r); }
       };
-      const ob = input.querySelector('[data-open]'); if (ob) ob.onclick = () => t.value && api('fs.open', { path: t.value });
+      const ob = input.querySelector('[data-open]'); if (ob) ob.onclick = () => App.openDir(t.value);
       wrap.querySelector('label').after(input);
       if (f.key === 'network_weights') {
         // 选好 LoRA 后读文件：是不是这个底模的、dim / alpha 多少，自动对齐（dim、alpha、网络类型对不上时训练会报错）

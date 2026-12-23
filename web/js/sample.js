@@ -22,7 +22,7 @@
       };
       $('#s-clear').onclick = async () => {
         const t = P.task(); if (!t) return;
-        if (!(await App.confirm('清空测试图', `删除「${esc(t.name)}」保存位置里的全部测试图：<br>${esc(t.output_dir)}\\sample<br><br>LoRA 文件不受影响。`, '删除', true))) return;
+        if (!(await App.confirm('清空测试图', `删除「${esc(t.name)}」保存位置里的全部测试图：<br>${esc(t.output_dir + App.sep(t.output_dir))}sample<br><br>LoRA 文件不受影响。`, '删除', true))) return;
         try { const n = await api('samples.clear', { id: t.id }); App.toast(`已删除 ${n} 张测试图`, 'ok'); } catch (e) { App.toast(e.message, 'bad'); }
         P._gridSig = null; P.loadGrid();
       };
@@ -51,7 +51,7 @@
       };
       $('#s-task').onchange = e => { curTask = e.target.value; P.loadGrid(); };
       $('#s-refresh').onclick = () => P.loadGrid();
-      $('#s-open').onclick = () => { const t = (App.queue.tasks || []).find(t => t.id === curTask); if (t) api('fs.mkdir', { path: t.output_dir + '\\sample' }).then(() => api('fs.open', { path: t.output_dir + '\\sample' })); };
+      $('#s-open').onclick = () => { const t = (App.queue.tasks || []).find(t => t.id === curTask); if (t) App.openDir(t.output_dir + App.sep(t.output_dir) + 'sample', true); };
       App.on('model_type', () => { if (App.page === 'sample') P.show(); });
     },
     show() {
@@ -223,8 +223,8 @@
       const cell = {}; list.forEach(x => cell[(x.epoch ? 'e' : '') + x.num + ':' + x.prompt] = x);
       const prompts = (t.sample.prompts || []).filter(p => (p.prompt || '').trim());
       const flat = [];
-      const lora = c => t.output_dir + '\\' + (t.params.output_name || 'lora') + '-' + String(parseInt(c.slice(1))).padStart(6, '0') + '.safetensors';
-      let html = '<table><tr><th></th>' + cols.map(c => `<th>${c.startsWith('e') ? '第 ' + parseInt(c.slice(1)) + ' 轮' + (parseInt(c.slice(1)) > 0 ? ` <button class="btn btn-sm" data-send="${esc(lora(c))}" title="满意这一轮？把这一轮的 LoRA 附带示例图，可选提示词送到 WWY 启动器">送到启动器</button>` : '') : (parseInt(c) === 0 ? '训练前' : parseInt(c) + ' 步')}</th>`).join('') + '</tr>';
+      const lora = c => t.output_dir + App.sep(t.output_dir) + (t.params.output_name || 'lora') + '-' + String(parseInt(c.slice(1))).padStart(6, '0') + '.safetensors';
+      let html = '<table><tr><th></th>' + cols.map(c => `<th>${c.startsWith('e') ? '第 ' + parseInt(c.slice(1)) + ' 轮' + (parseInt(c.slice(1)) > 0 ? ` <button class="btn btn-sm" data-desk data-send="${esc(lora(c))}" title="满意这一轮？把这一轮的 LoRA 附带示例图，可选提示词送到 WWY 启动器">送到启动器</button>` : '') : (parseInt(c) === 0 ? '训练前' : parseInt(c) + ' 步')}</th>`).join('') + '</tr>';
       rows.forEach(r => {
         html += `<tr><td class="pl" title="${esc((prompts[r] || {}).prompt || '')}">#${r + 1} ${esc(((prompts[r] || {}).prompt || '').slice(0, 80))}</td>`;
         cols.forEach(c => {

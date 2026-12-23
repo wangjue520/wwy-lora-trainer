@@ -57,6 +57,7 @@
       Object.values(this.pages).forEach(p => p.init && p.init());
       // 页码按侧边栏实际有的项目排（训练集管理只在云主机上出现）
       if (!this.state.datasets_page) delete PAGES.datasets;
+      document.body.classList.toggle('no-desk', this.noDesk);
       $$('.nav-item').forEach((b, i) => { const p = PAGES[b.dataset.page]; if (p) p[0] = p[0].replace(/^\d+/, String(i + 1).padStart(2, '0')); });
       const hash = location.hash.replace('#', '');
       this.go(PAGES[hash] ? hash : (this.draft.model_type ? 'train' : 'model'));
@@ -281,7 +282,9 @@
         if ((t.status === 'failed' || t.status === 'blocked') && this._seen[t.id] && this._seen[t.id] !== key) {
           this.toast(`「${t.name}」${t.status === 'failed' ? '训练失败' : '需要确认'}：${t.message || ''}`, 'bad', '查看并处理', () => this.showTaskIssue(t.id), 15000);
         }
-        if (t.status === 'done' && this._seen[t.id] && this._seen[t.id] !== key) this.toast(`「${t.name}」训练完成`, 'ok', '打开输出', () => api('fs.open', { path: t.output_dir }));
+        if (t.status === 'done' && this._seen[t.id] && this._seen[t.id] !== key) this.noDesk
+          ? this.toast(`「${t.name}」训练完成。用 WWY 启动器连着的话，LoRA 和测试图会自动同步到电脑，在启动器「输出管理」里看`, 'ok', null, null, 15000)
+          : this.toast(`「${t.name}」训练完成`, 'ok', '打开输出', () => this.openDir(t.output_dir));
         this._seen[t.id] = key;
       }
     },
@@ -475,6 +478,24 @@
     fmtSize(b) { return b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(0) + ' MB'; },
     fmtTime(ts) { if (!ts) return ''; const d = new Date(ts * 1000); return d.toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-'); },
     base(p) { return String(p || '').split(/[\\/]/).pop(); },
+    // 云端镜像没有桌面：打开文件夹、送到启动器这类按钮点了没有反应，改成告诉用户去哪里操作
+    get noDesk() { return !!this.state && this.state.desktop === false; },
+    async openDir(path, make) {
+      if (!path) return;
+      if (this.noDesk) return this.deskTip('open', path);
+      if (make) await api('fs.mkdir', { path });
+      return api('fs.open', { path });
+    },
+    deskTip(kind, path) {
+      const send = kind === 'send', out = send || /[\\/]output([\\/]|$)/.test(path || '') || (path || '').startsWith((this.draft || {}).output_dir || '\0');
+      const body = h(`<div class="desk-tip"><p>${send ? '这台是云端训练器，够不到你电脑上的启动器，所以送不过去。不用手动送：' : '这台是云端训练器，没有桌面，所以打不开文件夹。'}</p>
+        ${path ? `<div class="row"><input type="text" class="grow" readonly value="${esc(path)}"><button class="btn">复制路径</button></div>` : ''}
+        <ul>${out ? '<li><b>用 WWY 启动器连着这台实例：</b>LoRA 和测试图会自动同步到你的电脑。打开启动器的「输出管理」，左边选这台实例，挑满意的那一轮点「放进模型库」。</li>' : ''}
+        ${out ? '' : '<li><b>看训练集：</b>左侧「训练集管理」里能看图、下载整套。</li>'}<li><b>${out ? '没用启动器' : '找别的文件'}：</b>到仙宫云控制台打开这台实例的 Jupyter，按${path ? '上面的' : ''}路径找到文件再下载。</li></ul></div>`);
+      const b = body.querySelector('button');
+      if (b) b.onclick = async () => { const i = body.querySelector('input'); i.select(); try { await navigator.clipboard.writeText(path); } catch (e) { document.execCommand('copy'); } b.textContent = '已复制'; };
+      this.modal({ title: send ? '云端不用「送到启动器」' : '云端打不开文件夹', body, buttons: [{ label: '知道了', cls: 'btn-primary' }] });
+    },
     sep(p) { return /^[A-Za-z]:|\\/.test(String(p || '')) ? '\\' : '/'; },   // 拼路径用的分隔符：Windows 路径用 \，Linux 用 /
   };
   window.App = App;

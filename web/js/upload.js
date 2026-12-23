@@ -4,10 +4,15 @@
    剩最后几块时，空下来的连接会抢着补，不会被最慢的那条拖住。 */
 (function () {
   const { esc, h, api } = App;
-  const IMG = /\.(png|jpe?g|webp|bmp)$/i, VID = /\.(mp4|mov|webm|mkv|avi|m4v|flv|wmv|mpe?g)$/i, CAP = /\.(txt|caption|json)$/i;
+  const IMG = /\.(png|jpe?g|webp|bmp)$/i, VID = /\.(mp4|mov|webm|mkv|avi|m4v|flv|wmv|mpe?g)$/i, CAP = /\.(txt|caption|json|wav|flac|mp3|m4a|aac|ogg|opus)$/i;
   const okName = n => IMG.test(n) || VID.test(n) || CAP.test(n);
   const WS_LANES = 48, HTTP_LANES = 4;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  // 隐藏文件夹（.git 这类）和训练器自己移出去的图不传；_原图 / _control / _参考 是训练要用的配对素材，照传
+  const junkDir = n => /^\./.test(n) || n === '_已移除';
+  const LATE = 180000;     // 一块发出去这么久没回音：当这条线断了，换一条重发
+  const late = (p, kill) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => { no(new Error('等太久没有回应')); if (kill) kill(); }, LATE); })]).finally(() => clearTimeout(t)); };
 
   const hasFiles = e => !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
 
@@ -21,7 +26,7 @@
         const list = await new Promise((ok, no) => rd.readEntries(ok, no));
         if (!list.length) break;
         for (const x of list) {
-          if (x.isDirectory) { if (!/^[._]/.test(x.name)) await walk(x, prefix + x.name + '/', out); }
+          if (x.isDirectory) { if (!junkDir(x.name)) await walk(x, prefix + x.name + '/', out); }
           else out.push({ file: await new Promise((ok, no) => x.file(ok, no)), name: prefix + x.name });
         }
       }
@@ -34,6 +39,8 @@
     if (loose.length) groups.unshift({ folder: '', files: loose });
     return groups;
   }
+  // 几个文件夹合到一套里传：记住每个文件来自哪个，两边都有 1.png + 1.txt 时标签不会配错
+  const merge = groups => groups.flatMap((g, k) => g.files.map(f => Object.assign({ g: k }, f)));
   const fromInput = list => [...list].map(f => ({ file: f, name: f.name }));
 
   // 同名文件怎么办：先问，不替用户覆盖
@@ -80,7 +87,7 @@
     const ignored = all - items.length;
     if (!items.length) { App.toast('里面没有图片、视频或标签文件', 'bad'); return null; }
     warm();   // 先把连接开起来：几十条要一条接一条握手，等查完重名再开就白等好几秒
-    const files = items.map(x => ({ name: x.name, size: x.file.size }));
+    const files = items.map(x => ({ name: x.name, size: x.file.size, g: x.g || 0 }));
     let ss = await api('upload.begin', { dir, conflict: 'ask', files });
     if (ss.exists) {
       const conflict = await askConflict(ss.exists.length, items.length);
@@ -127,8 +134,10 @@
     // 两种线：WebSocket（云上，每条单独一条连接）和普通请求。send(块) 成功返回，失败抛错
     const viaHttp = async () => ({
       async send(j) {
-        const body = items[j.i].file.slice(j.off, j.off + j.n);
-        return (await fetch(`/upload?id=${ss.id}&i=${j.i}&off=${j.off}`, { method: 'POST', body, signal: ctl.signal, cache: 'no-store' })).json();
+        const body = items[j.i].file.slice(j.off, j.off + j.n), one = new AbortController(), stop1 = () => one.abort();
+        ctl.signal.addEventListener('abort', stop1, { once: true });
+        try { return await late(fetch(`/upload?id=${ss.id}&i=${j.i}&off=${j.off}`, { method: 'POST', body, signal: one.signal, cache: 'no-store' }).then(r => r.json()), stop1); }
+        finally { ctl.signal.removeEventListener('abort', stop1); }
       }, close() {}, ok: true });
     const viaWs = async () => {
       const w = await (pool.shift() || dial());
@@ -139,7 +148,7 @@
         const id = new TextEncoder().encode(ss.id), head = new Uint8Array(13 + id.length), v = new DataView(head.buffer);
         head[0] = id.length; head.set(id, 1);
         v.setUint32(1 + id.length, j.i, true); v.setBigUint64(5 + id.length, BigInt(j.off), true);
-        return new Promise((a, b) => { res = a; rej = b; w.send(new Blob([head, items[j.i].file.slice(j.off, j.off + j.n)])); });
+        return late(new Promise((a, b) => { res = a; rej = b; w.send(new Blob([head, items[j.i].file.slice(j.off, j.off + j.n)])); }), () => { c.ok = false; res = rej = null; w.close(); });
       } };
       w.onmessage = e => { const r = res; res = rej = null; if (r) r(JSON.parse(e.data)); };
       w.onclose = () => { c.ok = false; socks.delete(w); if (rej) rej(new Error('连接断了')); };
@@ -220,5 +229,5 @@
   window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
   window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
 
-  App.upload = { warm, send, zone, read, fromInput, okName };
+  App.upload = { warm, send, zone, read, fromInput, merge, junkDir, hasFiles, okName };
 })();

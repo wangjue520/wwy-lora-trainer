@@ -148,6 +148,16 @@ def open_path(path):
         return False
 
 
+def has_desktop():
+    """能不能弹出文件管理器。云服务器没有桌面，「打开文件夹」点了什么都不会发生。"""
+    return IS_WIN or bool((os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("xdg-open"))
+
+
+def can_shutdown():
+    """容器里（仙宫云这类镜像）的 shutdown 关不了机，实例会继续计费。"""
+    return IS_WIN or os.path.isdir("/run/systemd/system")
+
+
 def shutdown():
     """队列跑完后关机。"""
     if IS_WIN:

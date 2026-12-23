@@ -73,7 +73,7 @@
           <div class="row">
             <input type="text" id="train-outdir" class="key-input" placeholder="LoRA 保存文件夹">
             <button class="btn" id="train-outdir-browse">浏览…</button>
-            <button class="btn" id="train-outdir-open">打开</button>
+            <button class="btn" id="train-outdir-open" data-desk>打开</button>
           </div>
           <label class="chk-row" style="margin-top:8px"><input type="checkbox" id="train-subdir" checked><i></i><span>每个任务单独建一个子文件夹（按保存名称命名），测试图也放在里面</span></label>
           <div class="hint" id="train-outdir-hint"></div>
@@ -105,7 +105,7 @@
               <label class="chk-row"><input type="checkbox" id="log-follow" checked><i></i><span>自动滚动</span></label>
               <button class="btn btn-sm" id="td-cmd">查看命令</button>
               <button class="btn btn-sm" id="td-copy">复制日志</button>
-              <button class="btn btn-sm" id="td-open">打开输出</button>
+              <button class="btn btn-sm" id="td-open" data-desk>打开输出</button>
             </span></div>
           <div class="train-stats" id="td-stats"></div>
           <div class="prog y" id="td-prog" style="margin-bottom:10px"><i></i></div>
@@ -211,7 +211,7 @@
         <div class="card">
           <div class="card-title">保存</div>
           <div class="fields">
-            <div class="field span2"><label><span>保存位置</span></label><div class="row"><input type="text" id="cr-out" class="grow"><button class="btn" id="cr-out-browse">浏览…</button><button class="btn" id="cr-out-open">打开</button></div></div>
+            <div class="field span2"><label><span>保存位置</span></label><div class="row"><input type="text" id="cr-out" class="grow"><button class="btn" id="cr-out-browse">浏览…</button><button class="btn" id="cr-out-open" data-desk>打开</button></div></div>
             <div class="field"><label><span>分文件夹</span></label><select id="cr-folder"><option value="none">不分（全放一起）</option><option value="character">按角色</option><option value="copyright">按作品</option><option value="artist">按画师</option></select></div>
             <div class="field"><label><span>触发词</span><i class="q" data-tip="写在每个标签文件最前面">?</i></label><input type="text" id="cr-trigger"></div>
             <div class="field span2"><label><span>标签里去掉这些</span><i class="q" data-tip="生成 .txt 时删掉的标签，例如 1girl solo">?</i></label><input type="text" id="cr-capex"></div>
@@ -381,7 +381,7 @@
         </div>
         <div class="card">
           <div class="card-title">测试图<span class="card-title-hint">行 = 提示词，列 = 训练步数；训练中每 5 秒自动刷新</span>
-            <span class="right"><select id="s-task" style="width:260px"></select><button class="btn btn-sm" id="s-refresh">刷新</button><button class="btn btn-sm" id="s-open">打开文件夹</button><button class="btn btn-sm" id="s-clear">清空测试图</button></span></div>
+            <span class="right"><select id="s-task" style="width:260px"></select><button class="btn btn-sm" id="s-refresh">刷新</button><button class="btn btn-sm" id="s-open" data-desk>打开文件夹</button><button class="btn btn-sm" id="s-clear">清空测试图</button></span></div>
           <div class="sgrid" id="s-grid"></div>
         </div>
       </section>

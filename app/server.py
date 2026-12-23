@@ -65,6 +65,7 @@ def _boot(_):
                        "launcher_wd14": scanner.launcher_wd14_models(), "launcher_wd14_dir": scanner.launcher_wd14_root(),
                        "launcher_vlm": scanner.launcher_vlm_models()},
             "network": "cn" if settings.is_cn() else "global",
+            "desktop": plat.has_desktop(), "can_shutdown": plat.can_shutdown(),
             "datasets_page": not plat.IS_WIN, "datasets_root": dsmanager.ROOT, "upload_base": dsmanager.upload_base(_served.get("port"))}
 
 
@@ -808,8 +809,8 @@ def _trigger_clear(a):
 # ---- 标签编辑 ----
 @api("editor.load")
 def _editor_load(a):
-    dsmanager.allow(a["dir"])   # 打开着的训练集可以往里拖图片
     d = dataset.load(a["dir"], a.get("ext") or ".txt", a.get("control_dir") or "")
+    dsmanager.allow(a["dir"])   # 打开着的训练集可以往里拖图片
     thumbs.prepare([it["path"] for it in d["items"]] + [c for it in d["items"] for c in it.get("controls") or []])   # 后台先把缩略图都生成好
     return d
 
@@ -1284,12 +1285,19 @@ class Handler(BaseHTTPRequestHandler):
     def _upload(self, q):
         """收一块上传数据。云平台上主要走 WebSocket（wsup.py），这里是备用和局域网用的。只认训练器自己的页面。"""
         origin = self.headers.get("Origin") or ""
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > dsmanager.CHUNK or not dsmanager.origin_ok(origin, self.headers.get("Host")):
+        n = self.headers.get("Content-Length") or "0"
+        n = int(n) if n.isdigit() else -1
+        if not 0 <= n <= dsmanager.CHUNK or not dsmanager.origin_ok(origin, self.headers.get("Host")):
             self.close_connection = True
             return self._send(403, {"ok": False, "error": "不允许的上传"})
         extra = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin else {}
-        data = self.rfile.read(n)
+        self.connection.settimeout(180)      # 传到一半断网的，别一直占着线程
+        try:
+            data = self.rfile.read(n)
+        except OSError:
+            self.close_connection = True
+            return
+        self.connection.settimeout(None)
         try:
             if len(data) != n:
                 raise ValueError("数据没收全")

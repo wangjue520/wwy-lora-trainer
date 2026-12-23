@@ -2,7 +2,7 @@
 (function () {
   const { $, esc, h, api } = App;
   const S = { items: [], trash: [], root: '', free: 0 };
-  const thumb = p => '/thumb?path=' + encodeURIComponent(p);
+  const thumb = (p, v) => '/thumb?path=' + encodeURIComponent(p) + (v ? '&v=' + Math.round(v) : '');   // v：图换了内容网址也变，不会显示浏览器缓存里的旧图
   const size = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(b ? 0.1 : 0, b / 1e6).toFixed(b > 1e7 ? 0 : 1) + ' MB';
   const cur = () => App.params().dataset_dir || App.draft.editor_dir || '';
 
@@ -13,13 +13,13 @@
       $('#ds-reload').onclick = () => P.load();
       $('#ds-trash').onclick = () => P.trash();
       $('#ds-pick').onclick = () => { App.upload.warm(); $('#ds-file').click(); };
-      $('#ds-file').onchange = async e => { const f = App.upload.fromInput(e.target.files); e.target.value = ''; if (f.length) P.drop([{ folder: '', files: f }]); };
+      $('#ds-file').onchange = async e => { const f = App.upload.fromInput(e.target.files); e.target.value = ''; if (f.length) P.safeDrop([{ folder: '', files: f }]); };
       $('#ds-dir').onchange = async e => {
-        // 隐藏文件夹（.git 这类）和 _ 开头的不要，和拖进来的规则一样
-        const list = [...e.target.files].filter(f => !f.webkitRelativePath.split('/').slice(1, -1).some(x => /^[._]/.test(x))); e.target.value = '';
+        // 不要的文件夹和拖进来的规则一样
+        const list = [...e.target.files].filter(f => !f.webkitRelativePath.split('/').slice(1, -1).some(App.upload.junkDir)); e.target.value = '';
         if (!list.length) return;
         const top = list[0].webkitRelativePath.split('/')[0];
-        P.drop([{ folder: top, files: list.map(f => ({ file: f, name: f.webkitRelativePath.split('/').slice(1).join('/') })) }]);
+        P.safeDrop([{ folder: top, files: list.map(f => ({ file: f, name: f.webkitRelativePath.split('/').slice(1).join('/') })) }]);
       };
       $('#ds-pickdir').onclick = () => { App.upload.warm(); $('#ds-dir').click(); };
       App.upload.zone($('#page-datasets'), '松手：建成新的训练集', g => P.drop(g));
@@ -45,7 +45,7 @@
       S.items.forEach(x => {
         const on = x.path === c;
         const card = h(`<div class="ds-card ${on ? 'on' : ''}" data-p="${esc(x.path)}">
-          <div class="ds-cv">${x.covers.length ? x.covers.map(p => `<img loading="lazy" fetchpriority="low" src="${esc(thumb(p))}" data-src="${esc(p)}">`).join('') : '<span>还没有图片，拖进来</span>'}</div>
+          <div class="ds-cv">${x.covers.length ? x.covers.map(p => `<img loading="lazy" fetchpriority="low" src="${esc(thumb(p, x.mtime))}" data-src="${esc(p)}">`).join('') : '<span>还没有图片，拖进来</span>'}</div>
           <div class="ds-n"><b title="${esc(x.name)}">${esc(x.name)}</b>${on ? '<em>当前训练集</em>' : ''}</div>
           <div class="ds-i">${x.count} 张 · ${x.captions ? `${x.captions} 个标签文件` : '没有标签'} · ${size(x.size)} · ${App.fmtTime(x.mtime).slice(0, -3)}</div>
           <div class="ds-b"><button class="btn btn-sm ${on ? '' : 'btn-primary'}" data-a="use" ${on ? 'disabled' : ''}>${on ? '使用中' : '用它训练'}</button>
@@ -53,8 +53,8 @@
             <button class="btn btn-sm" data-a="rename">改名</button><button class="btn btn-sm" data-a="copy">复制</button>
             <button class="btn btn-sm" data-a="zip">下载</button><button class="btn btn-sm btn-danger" data-a="remove">删除</button></div></div>`);
         // 缩略图还在后台生成（503）：过一会儿再取
-        card.querySelectorAll('img').forEach(im => { let k = 0; im.onerror = () => { if (k++ < 8) setTimeout(() => { im.src = thumb(im.dataset.src) + '&r=' + k; }, 900); }; });
-        App.upload.zone(card, `松手：加到「${x.name}」`, g => App.upload.send(x.path, g.flatMap(y => y.files)));
+        card.querySelectorAll('img').forEach(im => { let k = 0; im.onerror = () => { if (k++ < 8) setTimeout(() => { im.src = thumb(im.dataset.src, x.mtime) + '&r=' + k; }, 900); }; });
+        App.upload.zone(card, `松手：加到「${x.name}」`, g => App.upload.send(x.path, App.upload.merge(g)));
         el.append(card);
       });
       if (!S.items.length) el.innerHTML = '<div class="hint" style="padding:6px 2px">还没有训练集。把图片或整个文件夹拖到上面，会自动建好并上传。</div>';
@@ -64,6 +64,7 @@
       if (!n) return null;
       try { return await api('ds.create', { name: n }); } catch (e) { App.toast(e.message, 'bad'); return P.create(n); }
     },
+    async safeDrop(groups) { try { await P.drop(groups); } catch (e) { App.toast(e.message || String(e), 'bad'); P.load(); } },
     // 拖到空白处：一个文件夹建一套，散着的图片问个名字
     async drop(groups) {
       for (const g of groups) {
@@ -77,8 +78,10 @@
           try { dir = await api('ds.create', { name: g.folder }); } catch (e) { dir = await P.create(g.folder); }
         } else dir = await P.create('训练集 ' + new Date().toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }).replace('/', ''));
         if (!dir) continue;
+        const was = cur(), model = App.draft.model_type;
         const r = await App.upload.send(dir, g.files);
-        if (r && r.done && !r.stopped && groups.length === 1) { App.setParam('dataset_dir', dir); App.syncDataset(dir, ''); P.render(); }
+        // 全部传好、这期间也没换过训练集 / 底模，才自动选上它
+        if (r && r.done && !r.stopped && !r.error && !r.failed && groups.length === 1 && cur() === was && App.draft.model_type === model) { App.setParam('dataset_dir', dir); App.syncDataset(dir, ''); P.render(); }
       }
     },
     async act(a, x) {

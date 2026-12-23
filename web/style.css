@@ -242,6 +242,9 @@ select { padding-right: 6px; cursor: pointer; }
 .btn:hover:not(:disabled) { background: var(--ink); color: #f3f4f0; border-color: var(--ink); }
 :root[data-theme="dark"] .btn:hover:not(:disabled) { background: #f0f1ec; color: var(--ink); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
+.no-desk .btn[data-desk]:not(:disabled) { opacity: .6; border-style: dashed; }
+.desk-tip p { margin: 0 0 10px; }
+.desk-tip ul { margin: 12px 0 0; padding-left: 18px; line-height: 1.8; }
 .btn-primary { background: var(--yel); border-color: var(--ink); color: var(--ink); font-weight: 700; }
 .btn-primary:hover:not(:disabled) { background: var(--ink); color: var(--yel); }
 .btn-dark { background: var(--ink); color: var(--yel); border-color: var(--ink); font-weight: 600; }

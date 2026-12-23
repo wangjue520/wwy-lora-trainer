@@ -185,6 +185,163 @@ class Upload(Base):
         self.assertEqual((self.read(d, "1.png"), self.read(d, "1.txt")), (b"new", b"newtag"))
 
 
+class Review(Base):
+    """2026-12-23 审查发现的问题。"""
+    BIG = os.urandom(D.CHUNK * 2)
+
+    def test_dots_and_spaces_cannot_climb(self):
+        for bad in (".. .. ..", ". . .", "\u3000..\u3000", ".. ."):
+            self.assertEqual(D.safe_name(bad), "", repr(bad))
+            self.assertEqual(D.safe_rel(bad + "/" + bad + "/1.png"), "1.png")
+
+    def test_link_out_of_dataset(self):
+        d, out = D.create("a"), os.path.join(self.tmp, "out")
+        os.makedirs(out)
+        try:
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(out, os.path.join(d, "sub"))      # 目录联接不用管理员权限
+            else:
+                os.symlink(out, os.path.join(d, "sub"), target_is_directory=True)
+        except OSError:
+            self.skipTest("这台电脑不让建链接")
+        s = D.begin(d, [{"name": "sub/1.png", "size": 1}])
+        self.assertTrue(s["files"][0]["skip"])
+
+    def test_old_caption_is_never_replaced(self):
+        for mode in ("skip", "rename"):
+            d = D.create("t_" + mode)
+            self.write(d, "猫.txt", b"old")
+            self.send(d, [("猫.png", b"img"), ("猫.txt", b"new")], mode)
+            self.assertEqual(self.read(d, "猫.txt"), b"old", mode)
+        self.assertEqual((self.read(d, "猫(1).png"), self.read(d, "猫(1).txt")), (b"img", b"new"))
+        d = D.create("u")
+        self.write(d, "猫.png", b"o")
+        self.write(d, "猫(1).txt", b"o1")
+        self.send(d, [("猫.png", b"img"), ("猫.txt", b"new")], "rename")
+        self.assertEqual((self.read(d, "猫(1).txt"), self.read(d, "猫(2).png"), self.read(d, "猫(2).txt")), (b"o1", b"img", b"new"))
+
+    def test_two_uploads_at_once(self):
+        d = D.create("a")
+        a = D.begin(d, [{"name": "1.png", "size": len(self.BIG)}])
+        self.assertEqual(D.begin(d, [{"name": "1.png", "size": 3}], "ask"), {"exists": ["1.png"]})
+        for mode in ("rename", "overwrite"):
+            b = D.begin(d, [{"name": "1.png", "size": 3}], mode)
+            self.assertNotEqual(b["files"][0]["rel"], "1.png")
+            D.put(b["id"], 0, 0, mode[:3].encode())
+            D.end(b["id"])
+        for o in (0, D.CHUNK):
+            D.put(a["id"], 0, o, self.BIG[o:o + D.CHUNK])
+        self.assertEqual(self.read(d, "1.png"), self.BIG)
+        self.assertEqual(sorted(os.listdir(d)), ["1(1).png", "1(2).png", "1.png"])
+
+    def test_two_folders_same_names(self):
+        d = D.create("a")
+        f = [("1.png", b"A", 0), ("1.txt", b"a", 0), ("1.png", b"B", 1), ("1.txt", b"b", 1)]
+        s = D.begin(d, [{"name": n, "size": 1, "g": g} for n, _b, g in f])
+        for i in (3, 2, 1, 0):
+            D.put(s["id"], i, 0, f[i][1])
+        D.end(s["id"])
+        self.assertEqual([self.read(d, n) for n in ("1.png", "1.txt", "1(1).png", "1(1).txt")], [b"A", b"a", b"B", b"b"])
+
+    def test_empty_block_at_end_is_not_a_block(self):
+        d = D.create("a")
+        s = D.begin(d, [{"name": "1.png", "size": len(self.BIG)}])
+        D.put(s["id"], 0, 0, self.BIG[:D.CHUNK])
+        with self.assertRaises(ValueError):
+            D.put(s["id"], 0, len(self.BIG), b"")
+        self.assertEqual(os.listdir(d), [])
+
+    def test_cancel_while_writing(self):
+        d = D.create("a")
+        s = D.begin(d, [{"name": "1.png", "size": 4}])
+        inside, go, real = threading.Event(), threading.Event(), shutil.move
+
+        def slow(a, b):
+            inside.set()
+            go.wait(5)
+            return real(a, b)
+        with mock.patch.object(D.shutil, "move", slow):
+            w = threading.Thread(target=D.put, args=(s["id"], 0, 0, b"1234"))
+            w.start()
+            inside.wait(5)
+            out = []
+            e = threading.Thread(target=lambda: out.append(D.end(s["id"])))
+            e.start()
+            e.join(0.2)
+            self.assertTrue(e.is_alive())       # 等最后一块写完再清理、再数
+            go.set()
+            w.join(5)
+            e.join(5)
+        self.assertEqual(out, [{"done": 1, "missing": []}])
+        self.assertEqual(self.read(d, "1.png"), b"1234")
+
+    def test_failed_replace_leaves_no_part(self):
+        d = D.create("a")
+        s = D.begin(d, [{"name": "1.png", "size": 4}])
+        with mock.patch.object(D.os, "replace", side_effect=PermissionError("占用")):
+            with self.assertRaises(OSError):
+                D.put(s["id"], 0, 0, b"1234")
+        self.assertEqual(os.listdir(d), [])
+        self.assertTrue(D.put(s["id"], 0, 0, b"1234"))      # 不占用了：再发一次就好
+        self.assertEqual(self.read(d, "1.png"), b"1234")
+
+    def test_stalled_upload_cannot_rebuild_folder(self):
+        d = D.create("a")
+        s = D.begin(d, [{"name": "1.png", "size": 4}])
+        D._sessions[s["id"]]["at"] -= 100
+        D.rename(d, "b")
+        with self.assertRaises(ValueError):
+            D.put(s["id"], 0, 0, b"1234")
+        self.assertFalse(os.path.exists(d))
+
+    def test_empty_trash_only_listed(self):
+        D.remove(D.create("a"))
+        keep = self.write(os.path.join(D.TRASH, "我的备份"), "1.png")
+        self.assertEqual(D.empty_trash(), 1)
+        self.assertTrue(os.path.isfile(keep))
+
+    def test_space_counts_only_what_is_sent(self):
+        d = D.create("a")
+        self.write(d, "big.png")
+        use = shutil.disk_usage(d)
+        with mock.patch.object(D.shutil, "disk_usage", lambda p: use._replace(free=600 * 1024 * 1024)):
+            f = [{"name": "big.png", "size": 10 ** 12}, {"name": "2.png", "size": 5}]
+            self.assertTrue(D.begin(d, f, "skip")["files"][0]["skip"])
+            with self.assertRaises(ValueError):
+                D.begin(d, f, "rename")
+
+    def test_other_folders_of_a_task(self):
+        d = D.create("a")
+        t = [{"name": "t", "status": "queued", "params": {"dataset_dir": D.ROOT + "x", "reg_data_dir": os.path.join(d, "sub"), "n": 3}}]
+        with mock.patch.object(tasks, "listing", lambda: t):
+            with self.assertRaises(ValueError):
+                D.remove(d)
+
+    def test_opened_not_own_folders(self):
+        D.allow(D.paths.DATA)
+        D.allow(D.paths.ROOT)
+        D.allow(os.path.join(D.paths.ROOT, "app"))
+        self.assertEqual(D._opened, set())
+
+    def test_undo_records_follow(self):
+        import dataset
+        with mock.patch.object(dataset.paths, "BACKUPS", os.path.join(self.tmp, "bk")):
+            d = D.create("a")
+            img = self.write(d, "1.png")
+            dataset._backup(d, [img], ".txt", "批量")
+            tid = D.remove(d)
+            self.assertEqual(dataset.history(D.create("a")), [])        # 新建的同名训练集没有旧记录
+            back = D.restore(tid)
+            self.assertEqual(dataset.history(back)[0]["count"], 1)
+            with open(dataset._latest_backup(back), encoding="utf-8") as f:
+                self.assertEqual(list(json.load(f)["files"]), [os.path.join(back, "1.png")])
+
+    def test_pair_folders_and_audio(self):
+        self.assertEqual(D.safe_rel("_原图/1.png"), os.path.join("_原图", "1.png"))
+        self.assertEqual(D.safe_rel("1.wav"), "1.wav")
+
+
 class Origin(unittest.TestCase):
     def test_origin(self):
         with mock.patch.object(D, "xgc_id", lambda: "abc123xyz000"):
@@ -259,6 +416,19 @@ class Ws(Base):
         self.assertFalse(json.loads(self.reply(f)[1])["ok"])
         self.assertEqual(json.loads(self.reply(f)[1]), {"ok": True, "done": True})
         self.assertEqual(self.read(d, "1.png"), data)
+
+    def test_bad_frame_order(self):
+        for raw in (self.frame(0, b"x"), self.frame(1, b"text"), self.frame(2, b"a", False) + self.frame(2, b"b")):
+            c, f, _ = self.connect()
+            c.sendall(raw)
+            self.assertEqual(f.read(1), b"")
+
+    def test_http_bad_length(self):
+        for n in ("-5", "abc", str(D.CHUNK + 1)):
+            c = socket.create_connection(("127.0.0.1", self.port), 10)
+            self.addCleanup(c.close)
+            c.sendall(f"POST /upload?id=x&i=0&off=0 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {n}\r\n\r\n".encode())
+            self.assertIn(b" 403 ", c.recv(200))
 
     def test_reject(self):
         self.assertIn(b" 403 ", self.connect("https://evil.com")[2])

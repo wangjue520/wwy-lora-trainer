@@ -9,7 +9,7 @@
     init() {
       $('#train-outdir').onchange = e => { App.draft.output_dir = e.target.value.trim(); App.saveDraft(); P.outHint(); };
       $('#train-outdir-browse').onclick = async () => { const p = await App.pick({ title: '选择 LoRA 保存位置', start: App.draft.output_dir }); if (p) { $('#train-outdir').value = p; $('#train-outdir').onchange({ target: { value: p } }); } };
-      $('#train-outdir-open').onclick = async () => { await api('fs.mkdir', { path: App.draft.output_dir }); api('fs.open', { path: App.draft.output_dir }); };
+      $('#train-outdir-open').onclick = () => App.openDir(App.draft.output_dir, true);
       $('#train-subdir').onchange = e => { App.draft.subdir_per_task = e.target.checked; App.saveDraft(); P.outHint(); };
       $('#train-start').onclick = () => P.add(true);
       $('#train-add').onclick = () => P.add(false);
@@ -25,7 +25,7 @@
       };
       $('#queue-clear').onclick = () => api('queue.clear').then(() => App.tick());
       $('#td-copy').onclick = () => { navigator.clipboard.writeText($('#log-box').innerText); App.toast('日志已复制'); };
-      $('#td-open').onclick = () => { const t = P.selTask(); if (t) api('fs.open', { path: t.output_dir }); };
+      $('#td-open').onclick = () => { const t = P.selTask(); if (t) App.openDir(t.output_dir); };
       $('#td-cmd').onclick = async () => {
         const t = P.selTask(); if (!t) return;
         const log = await api('queue.log', { id: t.id, tail: 4000 });
@@ -290,7 +290,7 @@
         btn('⇪', '把这个任务的设置载入为当前配置', () => P.loadTask(t));
         if (t.status === 'done' && (t.outputs || []).length && spec && spec.params.some(f => f.key === 'network_weights'))
           btn('⤳', '在这个任务练好的 LoRA 基础上继续训练', () => P.continueFrom(t));
-        btn('📁', '打开输出文件夹', () => api('fs.mkdir', { path: t.output_dir }).then(() => api('fs.open', { path: t.output_dir })));
+        btn('📁', '打开输出文件夹', () => App.openDir(t.output_dir, true));
         if (!['running', 'checking'].includes(t.status)) btn('✕', '删除任务', async () => {
           if (await App.confirm('删除任务', `从队列删除「${esc(t.name)}」？已经训练好的 LoRA 文件不会被删除。`, '删除', true)) { await api('queue.remove', { id: t.id }); App.tick(); }
         });

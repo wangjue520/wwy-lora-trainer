@@ -14,6 +14,7 @@ import dsmanager
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX = dsmanager.CHUNK + 256
+MAX_FRAMES = 4096        # 一条消息最多拆成这么多帧（正常也就几帧）
 
 
 class Closed(Exception):
@@ -61,6 +62,9 @@ def message(rfile, wfile):
             continue
         if op == 10:
             continue
+        # 第一帧必须是二进制，后面的必须是延续帧；拆得没完没了的也断开
+        if op != (0 if out else 2) or a & 0x70 or len(out) >= MAX_FRAMES:
+            raise Closed()
         out.append(data)
         size += n
         if a & 0x80:
