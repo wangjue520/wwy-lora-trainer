@@ -20,6 +20,8 @@ import cfgimport
 import dataset
 import aiconf
 import diag_ai
+import dsmanager
+import wsup
 import diagnose
 import envsetup
 import fixes
@@ -62,7 +64,9 @@ def _boot(_):
                        "api_presets": tagging.API_PRESETS, "last_dir": tagging.last_dataset(),
                        "launcher_wd14": scanner.launcher_wd14_models(), "launcher_wd14_dir": scanner.launcher_wd14_root(),
                        "launcher_vlm": scanner.launcher_vlm_models()},
-            "network": "cn" if settings.is_cn() else "global"}
+            "network": "cn" if settings.is_cn() else "global",
+            "desktop": plat.has_desktop(), "can_shutdown": plat.can_shutdown(),
+            "datasets_page": not plat.IS_WIN, "datasets_root": dsmanager.ROOT, "upload_base": dsmanager.upload_base(_served.get("port"))}
 
 
 @api("update.check")
@@ -222,6 +226,59 @@ def _dataset_check(a):
     if spec and spec.control and a.get("params"):
         issues += diagnose.check_control(dict(a["params"], dataset_dir=a.get("dir")))
     return {"issues": issues, "stats": stats}
+
+
+# ---- 训练集管理 / 拖拽上传（见 app/dsmanager.py） ----
+@api("ds.list")
+def _ds_list(_):
+    r = dsmanager.listing()
+    thumbs.prepare([c for x in r["items"] for c in x["covers"]])
+    return r
+
+
+@api("ds.create")
+def _ds_create(a):
+    return dsmanager.create(a.get("name"))
+
+
+@api("ds.rename")
+def _ds_rename(a):
+    return dsmanager.rename(a.get("path"), a.get("name"))
+
+
+@api("ds.copy")
+def _ds_copy(a):
+    return dsmanager.copy(a.get("path"), a.get("name"))
+
+
+@api("ds.remove")
+def _ds_remove(a):
+    return dsmanager.remove(a.get("path"))
+
+
+@api("ds.restore")
+def _ds_restore(a):
+    return dsmanager.restore(a.get("id"))
+
+
+@api("ds.empty_trash")
+def _ds_empty_trash(_):
+    return dsmanager.empty_trash()
+
+
+@api("upload.check")
+def _upload_check(a):
+    return dsmanager.check(a.get("dir"), a.get("names") or [])
+
+
+@api("upload.begin")
+def _upload_begin(a):
+    return dsmanager.begin(a.get("dir"), a.get("files") or [], a.get("conflict") or "rename")
+
+
+@api("upload.end")
+def _upload_end(a):
+    return dsmanager.end(a.get("id"))
 
 
 @api("dataset.clean")
@@ -753,6 +810,7 @@ def _trigger_clear(a):
 @api("editor.load")
 def _editor_load(a):
     d = dataset.load(a["dir"], a.get("ext") or ".txt", a.get("control_dir") or "")
+    dsmanager.allow(a["dir"])   # 打开着的训练集可以往里拖图片
     thumbs.prepare([it["path"] for it in d["items"]] + [c for it in d["items"] for c in it.get("controls") or []])   # 后台先把缩略图都生成好
     return d
 
@@ -1130,6 +1188,10 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         if u.path == "/file":
             return self._file(urllib.parse.parse_qs(u.query).get("path", [""])[0])
+        if u.path == "/ws/upload":
+            return wsup.handle(self)
+        if u.path == "/dataset.zip":
+            return self._zip(urllib.parse.parse_qs(u.query).get("dir", [""])[0])
         if u.path == "/thumb":
             src = urllib.parse.parse_qs(u.query).get("path", [""])[0]
             if src.lower().endswith(cu.IMAGE_EXTS + cu.VIDEO_EXTS) and os.path.isfile(src):   # 视频取一帧做缩略图
@@ -1202,8 +1264,52 @@ class Handler(BaseHTTPRequestHandler):
         with open(p, "rb") as f:
             self._send(200, f.read(), ctype, {"Cache-Control": "max-age=60"})
 
+    def _zip(self, d):
+        """打包下载一套训练集：边打包边发，不在云盘上再存一份。"""
+        try:
+            d = dsmanager._dataset(d)
+        except ValueError:
+            return self._send(404, b"not found", "text/plain")
+        name = urllib.parse.quote(os.path.basename(d) + ".zip")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{name}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            dsmanager.zip_to(d, self.wfile)
+        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
+    def _upload(self, q):
+        """收一块上传数据。云平台上主要走 WebSocket（wsup.py），这里是备用和局域网用的。只认训练器自己的页面。"""
+        origin = self.headers.get("Origin") or ""
+        n = self.headers.get("Content-Length") or "0"
+        n = int(n) if n.isdigit() else -1
+        if not 0 <= n <= dsmanager.CHUNK or not dsmanager.origin_ok(origin, self.headers.get("Host")):
+            self.close_connection = True
+            return self._send(403, {"ok": False, "error": "不允许的上传"})
+        extra = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin else {}
+        self.connection.settimeout(180)      # 传到一半断网的，别一直占着线程
+        try:
+            data = self.rfile.read(n)
+        except OSError:
+            self.close_connection = True
+            return
+        self.connection.settimeout(None)
+        try:
+            if len(data) != n:
+                raise ValueError("数据没收全")
+            done = dsmanager.put(q.get("id", [""])[0], int(q.get("i", ["-1"])[0]), int(q.get("off", ["-1"])[0]), data)
+            self._send(200, {"ok": True, "done": done}, extra=extra)
+        except (ValueError, OSError) as e:
+            self._send(200, {"ok": False, "error": str(e)}, extra=extra)
+
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/upload":
+            return self._upload(urllib.parse.parse_qs(u.query))
         if not u.path.startswith("/api/"):
             return self._send(404, {"ok": False, "error": "not found"})
         name = u.path[5:]

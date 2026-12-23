@@ -123,6 +123,25 @@ def _bk_dir(d):
     return p
 
 
+def move_backups(old, new):
+    """训练集改名 / 进回收站 / 恢复：批量操作的撤销记录跟着走。里面记的是图片的完整路径，也换过去。"""
+    a, b = _bk_dir(old), _bk_dir(new)
+    old, new = os.path.abspath(old), os.path.abspath(new)
+    fix = lambda f: new + f[len(old):] if f.startswith(old + os.sep) else f
+    for x in os.listdir(a):
+        try:
+            with open(os.path.join(a, x), encoding="utf-8") as fh:
+                snap = json.load(fh)
+            for k in ("files", "after"):
+                if isinstance(snap.get(k), dict):
+                    snap[k] = {fix(f): v for f, v in snap[k].items()}
+            with open(os.path.join(b, x), "w", encoding="utf-8") as fh:
+                json.dump(snap, fh, ensure_ascii=False)
+        except (OSError, ValueError, AttributeError):
+            pass
+        os.remove(os.path.join(a, x))
+
+
 def _backups(d):
     return sorted(x for x in os.listdir(_bk_dir(d)) if x.endswith(".json"))
 

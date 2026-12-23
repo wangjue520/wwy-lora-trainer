@@ -126,6 +126,7 @@
 :root[data-ui-theme="terminal"] .nav-item[data-page="train"] > span::after { content: "Train"; }
 :root[data-ui-theme="terminal"] .nav-item[data-page="model"] > span::after { content: "Model"; }
 :root[data-ui-theme="terminal"] .nav-item[data-page="params"] > span::after { content: "Params"; }
+:root[data-ui-theme="terminal"] .nav-item[data-page="datasets"] > span::after { content: "Datasets"; }
 :root[data-ui-theme="terminal"] .nav-item[data-page="crawl"] > span::after { content: "Crawl"; }
 :root[data-ui-theme="terminal"] .nav-item[data-page="tag"] > span::after { content: "Caption"; }
 :root[data-ui-theme="terminal"] .nav-item[data-page="editor"] > span::after { content: "Tags"; }

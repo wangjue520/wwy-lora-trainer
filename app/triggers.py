@@ -252,6 +252,17 @@ def sync_prompts(d, prompts, only_with_main=False):
     return out, n
 
 
+def move(old, new):
+    """训练集文件夹改名：触发词记录、爬图记下的标签跟着换到新路径。"""
+    for path in (FILE, CRAWL_FILE):
+        with _lock:
+            db = _load_db(path)
+            v = db.pop(_dkey(old), None)
+            if v is not None:
+                db[_dkey(new)] = v
+                _write_db(db, path)
+
+
 def clear(d):
     """删掉这个训练集的触发词记录（重新反推、没有触发词时用，免得旧词还被同步到测试提示词 / 送到启动器）。"""
     with _lock:

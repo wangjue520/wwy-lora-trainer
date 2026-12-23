@@ -7,6 +7,7 @@
     try { d = await api('launcher.send_info', { id: taskId, path }); } catch (e) { App.toast(e.message, 'bad'); return; }
     if (!d) return;
     if (!d.outputs || !d.outputs.length) { App.toast('这个任务还没有保存出 LoRA 文件', 'bad'); return; }
+    if (!d.targets.length && App.noDesk) { App.deskTip('send', d.path); return; }
     if (!d.targets.length) { App.toast('没找到 WWY 启动器或 WebUI / ComfyUI（到「模型设置」点「重新搜索电脑」）', 'bad'); return; }
     const st = { path: d.path, type: d.type || '', trigger: d.trigger || '', preview: d.preview, sel: new Set() };
     const lib = d.targets.find(x => x.kind === 'library');
@@ -56,7 +57,7 @@
         if (await App.confirm('同名文件已存在', `这些位置已经有同名但内容不同的 LoRA：<br>${r.exists.map(esc).join('<br>')}<br><br>覆盖它们吗？`, '覆盖', true)) return go(true, trigger);
         return false;
       }
-      App.toast(`已送到启动器：${r.done.map(x => x.target.split(' · ')[0]).join('、')}`, 'ok', '打开文件夹', () => api('fs.open', { path: r.done[0].path.replace(/[\\/][^\\/]+$/, '') }), 10000);
+      App.toast(`已送到启动器：${r.done.map(x => x.target.split(' · ')[0]).join('、')}`, 'ok', '打开文件夹', () => App.openDir(r.done[0].path.replace(/[\\/][^\\/]+$/, '')), 10000);
     };
     App.modal({ title: '送到 WWY 启动器', body, wide: true, buttons: [
       { label: '取消' },

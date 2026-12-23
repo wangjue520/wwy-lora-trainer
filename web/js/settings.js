@@ -4,6 +4,12 @@
   let jobId = null, jobTimer = null;
 
   const P = App.pages.settings = {
+    // 云端容器里关不了机：勾了也没用，还会让人以为已经不计费了
+    shutdownRow(on) {
+      const c = $('#st-shutdown'), off = App.state.can_shutdown === false;
+      c.checked = on && !off; c.disabled = off;
+      if (off) c.closest('label').querySelector('span').textContent = '云端不会自动关机，练完请自己关，不然会一直计费（WWY 启动器或仙宫云控制台里都能关）';
+    },
     init() {
       const save = async patch => { App.state.settings = await api('settings.save', { patch }); return App.state.settings; };
       $('#st-update').onclick = async () => {
@@ -85,7 +91,7 @@
       const g = App.gpu || boot.gpu || {};
       P.renderGpus(g.all && g.all.length ? g.all : [{ index: '0', name: '显卡 0', total_gb: '?' }]);
       $('#st-outdir').value = s.output_dir || '';
-      $('#st-check').checked = s.auto_check_before_train !== false; $('#st-shutdown').checked = !!s.shutdown_after_queue; $('#st-syncds').checked = s.sync_dataset_dir !== false;
+      $('#st-check').checked = s.auto_check_before_train !== false; P.shutdownRow(!!s.shutdown_after_queue); $('#st-syncds').checked = s.sync_dataset_dir !== false;
       P.renderJobs(App.jobs || []);
     },
     async renderExtra() {

@@ -514,7 +514,8 @@ def _worker():
         if settings.load().get("shutdown_after_queue") and not _state["paused"] and any(x["status"] == "done" for x in _tasks):
             if not any(x["status"] == "queued" for x in _tasks):
                 try:
-                    plat.shutdown()
+                    if plat.can_shutdown():
+                        plat.shutdown()
                 except Exception:
                     pass
     finally:

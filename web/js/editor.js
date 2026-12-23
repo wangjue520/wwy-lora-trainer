@@ -127,7 +127,8 @@
   const inStyle = t => (S.style === ' ' && t.length > 3 ? t.replace(/_/g, ' ') : t);   // 字典里的写法换成训练集习惯的写法
   // 自然语言按句子拆（视频描述的 sound: / <d>…</d> 也各算一句）
   const sentences = s => (s || '').split(/(?<=[.!?。！？])\s+|(?<=[。！？])|(?<=<\/d>)\s*/).map(x => x.trim()).filter(Boolean);
-  const fileUrl = p => '/file?path=' + encodeURIComponent(p);
+  const ver = () => (S.ver ? '&v=' + S.ver : '');
+  const fileUrl = p => '/file?path=' + encodeURIComponent(p) + ver();
 
   // ---------------- 自动补全：训练集里已有的标签 + 中英字典（中文也能搜） ----------------
   function AC(input, { onEnter, onPick, exclude }) {
@@ -187,6 +188,10 @@
       $('#ed-dir').onchange = e => { const v = e.target.value.trim(); if (v && v !== S.dir) P.open(v); };   // 失焦时浏览器会再触发一次 change
       $('#ed-browse').onclick = async () => { const p = await App.pick({ title: '选择训练集', start: S.dir }); if (p) P.open(p); };
       $('#ed-reload').onclick = () => P.open(S.dir, true);
+      // 图片 / 文件夹直接拖进来加到这套训练集（云主机上切块多线上传）
+      App.upload.zone($('#page-editor'), () => (S.dir ? `松手：加到「${App.base(S.dir)}」` : '松手：建成新的训练集'), g => P.addFiles(App.upload.merge(g), g.length === 1 ? g[0].folder : ''));
+      $('#ed-upload').onclick = () => { App.upload.warm(); $('#ed-file').click(); };
+      $('#ed-file').onchange = e => { const f = App.upload.fromInput(e.target.files); e.target.value = ''; if (f.length) P.addFiles(f, ''); };
       $('#ed-search').oninput = e => { S.search = e.target.value.trim().toLowerCase(); clearTimeout(S.srTimer); S.srTimer = setTimeout(() => P.renderThumbs(), 200); };
       $('#ed-sub').onchange = e => { S.sub = e.target.value; P.renderThumbs(); };
       $$('#ed-filter button').forEach(b => b.onclick = () => { S.filter = b.dataset.v; $$('#ed-filter button').forEach(x => x.classList.toggle('on', x === b)); P.renderThumbs(); });
@@ -298,7 +303,21 @@
     },
     hide() { P.flush(); },
 
-    async open(dir, keep) {
+    async addFiles(files, folder) {
+      let dir = S.dir;
+      if (!dir) {   // 还没打开训练集：在训练器的 datasets 里新建一套
+        const n = await App.prompt('新建训练集', '还没打开训练集，给新的起个名字', folder || '');
+        if (!n) return;
+        try { dir = await api('ds.create', { name: n }); await api('editor.load', { dir, ext: ext() }); } catch (e) { App.toast(e.message, 'bad'); return; }
+      }
+      await P.flush();
+      try { await App.upload.send(dir, files); } catch (e) { App.toast(e.message, 'bad'); return; }
+      S.ver = Date.now();     // 同名覆盖的图：换个网址，别显示浏览器缓存里的旧图
+      if (dir === S.dir || !S.dir) P.open(dir, dir === S.dir, App.page !== 'editor');
+    },
+
+    // quiet：在后台刷新（人已经去别的页了），不改别处选的训练集
+    async open(dir, keep, quiet) {
       if (!dir) return;
       await P.flush();
       let d;
@@ -313,7 +332,7 @@
       if (!same) { S.conds = []; S.only = null; S.sub = ''; S.search = ''; $('#ed-search').value = ''; }
       S.cur = curPath ? Math.max(0, S.items.findIndex(i => i.path === curPath)) : (S.items.length ? 0 : -1);
       $('#ed-dir').value = dir;
-      App.draft.editor_dir = dir; App.saveDraft(); App.syncDataset(dir, 'editor');
+      if (!quiet) { App.draft.editor_dir = dir; App.saveDraft(); App.syncDataset(dir, 'editor'); }
       P.fillSubs(); P.renderConds(); P.recount(); P.renderThumbs(same); P.renderDetail();
       $('#ed-undo').disabled = !d.undo;
       const bad = S.items.filter(i => i.enc === 'bad').length;
@@ -530,9 +549,9 @@
     loadThumb(img, path, n = 0) {
       img.onerror = () => {
         if (n < 40) setTimeout(() => { if (img.isConnected) P.loadThumb(img, path, n + 1); }, Math.min(700 + n * 300, 3000));   // 大训练集的缩略图可能要生成一两分钟
-        else { img.onerror = null; img.src = '/file?path=' + encodeURIComponent(path); }
+        else { img.onerror = null; img.src = fileUrl(path); }
       };
-      img.src = `/thumb?path=${encodeURIComponent(path)}${n ? '&r=' + n : ''}`;
+      img.src = `/thumb?path=${encodeURIComponent(path)}${ver()}${n ? '&r=' + n : ''}`;
     },
     updateThumb(i) {
       const t = S.els && S.els.get(i); if (!t) return;
@@ -667,10 +686,10 @@
       });
       el.addEventListener('dragstart', e => { const c = e.target.closest('.chip[data-i]'); if (!c) return; from = +c.dataset.i; c.style.opacity = .4; e.dataTransfer.setData('text/plain', String(from)); });
       el.addEventListener('dragend', e => { const c = e.target.closest('.chip'); if (c) c.style.opacity = 1; });
-      el.addEventListener('dragover', e => { const c = e.target.closest('.chip[data-i]'); if (!c || from < 0) return; e.preventDefault(); $$('.drag-over', el).forEach(x => x !== c && x.classList.remove('drag-over')); c.classList.add('drag-over'); });
+      el.addEventListener('dragover', e => { const c = e.target.closest('.chip[data-i]'); if (!c || from < 0 || App.upload.hasFiles(e)) return; e.preventDefault(); $$('.drag-over', el).forEach(x => x !== c && x.classList.remove('drag-over')); c.classList.add('drag-over'); });
       el.addEventListener('dragleave', e => { const c = e.target.closest('.chip'); if (c && !c.contains(e.relatedTarget)) c.classList.remove('drag-over'); });
       el.addEventListener('drop', e => {
-        const c = e.target.closest('.chip[data-i]'); if (!c || from < 0) return;
+        const c = e.target.closest('.chip[data-i]'); if (!c || from < 0 || App.upload.hasFiles(e)) return;
         e.preventDefault();
         const to = +c.dataset.i, f = from; from = -1;
         if (f === to) { c.classList.remove('drag-over'); return; }
@@ -722,9 +741,9 @@
           c.ondblclick = async () => { const v = await App.prompt('修改这一句', '新内容', s); if (v === null) return; ss[k] = v.trim(); put(); };
           c.ondragstart = e => { e.dataTransfer.setData('text/plain', String(k)); c.style.opacity = .4; };
           c.ondragend = () => { c.style.opacity = 1; };
-          c.ondragover = e => { e.preventDefault(); c.classList.add('drag-over'); };
+          c.ondragover = e => { if (App.upload.hasFiles(e)) return; e.preventDefault(); c.classList.add('drag-over'); };
           c.ondragleave = () => c.classList.remove('drag-over');
-          c.ondrop = e => { e.preventDefault(); const from = +e.dataTransfer.getData('text/plain'); const [m] = ss.splice(from, 1); ss.splice(from < k ? k - 1 : k, 0, m); put(); };
+          c.ondrop = e => { if (App.upload.hasFiles(e)) return; e.preventDefault(); const from = +e.dataTransfer.getData('text/plain'); const [m] = ss.splice(from, 1); ss.splice(from < k ? k - 1 : k, 0, m); put(); };
         }
         el.append(c);
       });

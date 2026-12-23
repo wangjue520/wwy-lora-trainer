@@ -117,6 +117,13 @@ def browse_roots():
     home = os.path.expanduser("~")
     cands = [home, "/root", "/workspace", "/data", "/mnt", "/opt", "/home", "/"]
     res, seen = [], set()
+    # 云主机上训练集一般放在训练器自己的 datasets 文件夹（桌面「训练集」就是它），放最前面省得一层层点
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for sub, label in (("datasets", "训练器的训练集文件夹"), ("output", "训练器的训练输出")):
+        p = os.path.join(root, sub)
+        if os.path.isdir(p):
+            seen.add(os.path.realpath(p))
+            res.append({"name": f"{p}（{label}）", "path": p})
     for p in cands:
         if not p or not os.path.isdir(p):
             continue
@@ -139,6 +146,16 @@ def open_path(path):
         return True
     except Exception:
         return False
+
+
+def has_desktop():
+    """能不能弹出文件管理器。云服务器没有桌面，「打开文件夹」点了什么都不会发生。"""
+    return IS_WIN or bool((os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("xdg-open"))
+
+
+def can_shutdown():
+    """容器里（仙宫云这类镜像）的 shutdown 关不了机，实例会继续计费。"""
+    return IS_WIN or os.path.isdir("/run/systemd/system")
 
 
 def shutdown():

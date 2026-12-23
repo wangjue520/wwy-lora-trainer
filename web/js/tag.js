@@ -366,7 +366,11 @@
       }
       const training = (App.queue ? App.queue.tasks : []).some(t => t.status === 'running');
       if (training && mode !== 'api' && !(await App.confirm('正在训练', '现在有任务在训练，本地反推会和训练抢显存，可能导致训练显存不足报错。仍然开始吗？', '仍然开始', true))) return;
-      if (d.existing === 'overwrite' && !(await App.confirm('覆盖已有标签', '已有的标签文件会被覆盖（不会备份）。确定开始吗？', '开始反推'))) return;
+      let hasTags = true;   // 文件夹里一个标签文件都没有（也没有子文件夹）就不用问「覆盖」了
+      if (d.existing === 'overwrite') {
+        try { const r = await api('fs.list', { path: d.dir, exts: [d.ext || '.txt'] }); hasTags = r.files.length > 0 || r.dirs.length > 0; } catch (e) { /* 查不到就照常确认 */ }
+      }
+      if (d.existing === 'overwrite' && hasTags && !(await App.confirm('覆盖已有标签', '已有的标签文件会被覆盖（不会备份）。确定开始吗？', '开始反推'))) return;
       const media = Object.assign({}, d.media, d.target === 'pair' ? { preset: d.media.edit_preset } : {});
       const cfg = { dataset_dir: d.dir, mode, target: d.target, media, wd14: d.wd14, vlm: d.vlm, api: d.api, hybrid_keep_tags: d.hybrid_keep_tags,
         out: { trigger: d.trigger, existing: d.existing, ext: d.ext } };

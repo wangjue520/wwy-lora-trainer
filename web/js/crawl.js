@@ -46,7 +46,7 @@
       tiBl = TagInput($('#cr-bl'), { wild: true, placeholder: '含有这些标签的图跳过，支持 *_focus 这类通配符', onChange: l => { C().blacklist = l.join(' '); save(); } });
       P.renderPresets();
       $('#cr-out-browse').onclick = async () => { const p = await App.pick({ title: '选择保存位置', start: C().out_dir }); if (p) { C().out_dir = p; save(); P.render(); App.syncDataset(p, 'crawl'); } };
-      $('#cr-out-open').onclick = async () => { if (C().out_dir) { await api('fs.mkdir', { path: C().out_dir }); api('fs.open', { path: C().out_dir }); } };
+      $('#cr-out-open').onclick = async () => { App.openDir(C().out_dir, true); };
       // 账号存在训练器设置里（不跟配置存档走）
       const saveAcc = () => api('settings.save', { patch: { danbooru_login: $('#cr-login').value.trim(), danbooru_api_key: $('#cr-key').value.trim() } })
         .then(s => App.state.settings = s);
@@ -154,7 +154,7 @@
     show() {
       const c = C();
       if (!c.out_dir && App.state.settings.sync_dataset_dir !== false) c.out_dir = App.params().dataset_dir || '';
-      if (!c.out_dir) c.out_dir = (App.state.settings.output_dir || '').replace(/[\\/]output$/i, '') + '\\datasets\\' + (c.tags.split(/\s+/)[0] || 'danbooru');
+      if (!c.out_dir) { const o = App.state.settings.output_dir || '', sp = App.sep(o); c.out_dir = o.replace(/[\\/]output$/i, '') + sp + 'datasets' + sp + (c.tags.split(/\s+/)[0] || 'danbooru'); }
       P.render(); P.dictStatus();
       $('#cr-login').value = App.state.settings.danbooru_login || ''; $('#cr-key').value = App.state.settings.danbooru_api_key || '';
       const run = (App.jobs || []).find(j => j.kind === 'crawl' && j.status === 'running');
