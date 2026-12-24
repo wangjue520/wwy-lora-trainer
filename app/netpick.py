@@ -6,6 +6,8 @@
           pip —— 清华 / 阿里云 / 中科大 / 官方；PyTorch —— 南大 / 阿里云 / 官方。
   连接方式：直连 / 系统代理（梯子开了「系统代理」）/ 本机常见代理端口（梯子是 PAC、规则模式时系统代理读不到，
            直接探测 Clash 7890、Clash Verge 7897、v2rayN 10809 等端口）/ 设置里手动填的代理。
+模型文件的下载在 fast_download.py（和 WWY 启动器共用），直连和梯子一起测速、谁快走谁；这里给它提供本机的梯子地址，
+并负责 GitHub / pip / 字典这些小文件，以及设置页的「测速」。
 每次下载前并行测速：从文件中间读几 MB，去掉首包延迟后算「持续速度」（只测开头 1 MB 会被首包爆发骗，
 测得快、真下起来几百 KB/s）。实际下载的速度和出错记在 data/net_stats.json，下次排序时一起参考：
 真下得快的线路排前面，最近卡过 / 断过的往后放。连不上的线路直接跳过——
@@ -242,6 +244,10 @@ def list_repo_files_sha(repo):
                 return files
         except Exception as e:
             last = e
+    import fast_download
+    known = fast_download.MS_SAME_FILES.get(repo)
+    if known:      # HF 完全连不上：反推模型用记下来的大小和 sha256，去魔搭下同一份
+        return [(p, s, h) for p, (s, h) in known[1].items()]
     raise RuntimeError(f"读不到模型仓库 {repo} 的文件列表（hf-mirror / 魔搭 / HF 官方都试过了）：{last}")
 
 

@@ -21,4 +21,5 @@ WWY LoRA 训练器（作者 WANG / wwy）。用户通过训练器设置里的「
 - 界面文字、提示、代码注释都用中文，写给不懂代码的用户看：说清楚发生了什么、该怎么办。
 - Windows 整合包自带 Python 3.13；Linux 要求 3.10+，后端代码要兼容 3.10。
 - `app/captionutil.py` 会被训练环境里的子进程（`app/workers/`）导入，只能用标准库。
+- `app/fast_download.py` 和 `tests/test_fast_download.py` 是和 WWY 启动器（wwy-launcher 仓库）共用的下载引擎，两边是同一份文件：改一边要原样复制到另一边，两边一起推。它会被训练环境里的子进程导入，不能 import 训练器自己的模块。
 - 标签编辑的拆分规则（`captionutil.parse_caption` / `norm_tag`）在 `web/js/editor.js` 里有一份一样的前端实现，改一边要同步改另一边。

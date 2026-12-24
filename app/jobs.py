@@ -33,6 +33,7 @@ class Job:
         self.started = time.time()
         self.finished = None
         self.stop_flag = False
+        self.user_stopped = False # 用户点的「停止」（stop_flag 也可能是程序自己发现没法继续设的，比如 API Key 不对）
         self.proc = None
         self.on_done = None
 
@@ -121,8 +122,12 @@ def start(kind, title, fn, *args, on_done=None, **kw):
         except Exception as e:
             job.status = "stopped" if job.stop_flag else "failed"
             job.error = str(e) or e.__class__.__name__
-            job.write("出错：" + job.error)
-            job.write(traceback.format_exc().splitlines()[-1])
+            if job.user_stopped or getattr(e, "stopped", False):   # 自己点的停止不是出错，别写成报错吓人
+                job.error = job.error if getattr(e, "stopped", False) else "已停止"
+                job.write(job.error)
+            else:
+                job.write("出错：" + job.error)
+                job.write(traceback.format_exc().splitlines()[-1])
         job.finished = time.time()
         if job.on_done:
             try:
@@ -149,7 +154,7 @@ def listing():
 def stop(jid):
     j = _jobs.get(jid)
     if j and j.status == "running":
-        j.stop_flag = True
+        j.stop_flag = j.user_stopped = True
         if j.proc:
             kill_tree(j.proc.pid)
     return bool(j)

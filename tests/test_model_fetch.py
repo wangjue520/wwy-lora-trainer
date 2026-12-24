@@ -19,6 +19,8 @@ sys.path.insert(0, APP)
 sys.path.insert(0, os.path.join(APP, "workers"))
 
 import downloader  # noqa: E402
+import fast_download as fdl  # noqa: E402
+import jobs  # noqa: E402
 import netpick  # noqa: E402
 import scanner  # noqa: E402
 import tag_worker as tw  # noqa: E402
@@ -36,6 +38,7 @@ class Server(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.sent = 0            # 一共发出去的正文字节
+        self.delay = 0           # 每 64 KB 停多久（模拟慢线路）
         self.budget = None       # 还能发多少字节，用完就断开（模拟断线）
         self.lock = threading.Lock()
 
@@ -63,6 +66,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return
                     s.budget -= len(part)
                 s.sent += len(part)
+            if s.delay:
+                threading.Event().wait(s.delay)
             try:
                 self.wfile.write(part)
             except OSError:
@@ -82,13 +87,9 @@ class Fetch(unittest.TestCase):
         base = f"http://127.0.0.1:{self.srv.server_address[1]}"
         listing = [(n, len(d), hashlib.sha256(d).hexdigest()) for n, d in FILES.items()]
         for p in (mock.patch.object(netpick, "list_repo_files_sha", return_value=listing),
-                  mock.patch.object(netpick, "rank_hf", side_effect=lambda r, f: [
-                      {"name": "本机", "url": f"{base}/{f}", "proxy": "", "speed": 1e6}]),
-                  mock.patch.object(netpick, "record"),
-                  mock.patch.object(downloader, "_same_route_url", side_effect=lambda u, r, f: f"{base}/{f}"),
-                  mock.patch.object(downloader, "CHUNK", MB),
-                  mock.patch.object(downloader, "CONNECTIONS", 2),   # 续传以块为单位：连接少，断线时才一定有下完的块
-                  mock.patch.object(downloader.time, "sleep"),
+                  mock.patch.object(downloader, "_sources", side_effect=lambda r, f, h, s: [fdl.Source("本机", f"{base}/{f}", proxy="")]),
+                  mock.patch.object(fdl, "PIECE", MB), mock.patch.object(fdl, "SMALL", MB),
+                  mock.patch.object(fdl, "PROBE_BYTES", MB), mock.patch.object(fdl, "MAX_ERRORS", 2),
                   mock.patch.object(tw, "emit", side_effect=lambda **k: self.events.append(k)),
                   mock.patch.object(tw, "log", side_effect=lambda *a: self.logs.append(" ".join(map(str, a))))):
             p.start()
@@ -113,6 +114,51 @@ class Fetch(unittest.TestCase):
         self.assertLess(self.srv.sent - first, len(BIG))   # 第二次只下剩下的
         self.assertTrue(any("续传" in x for x in self.logs), self.logs)
         self.assertTrue(downloader.is_verified(self.local))
+
+    def test_stop_keeps_progress_and_is_not_an_error(self):
+        """下到一半点停止：断点留着，日志里不出现「出错」；再开接着下（以前卡在 99%，停一次白下一次）"""
+        def run(job):
+            return downloader.download_repo(job, REPO, self.local)
+
+        def wait(job):
+            for _ in range(200):
+                if job.status != "running":
+                    return
+                threading.Event().wait(0.05)
+            self.fail("作业没有结束")
+        self.srv.delay = 0.05
+        job = jobs.start("tag", "t", run)
+        part = os.path.join(self.local, "model.bin.part")
+        for _ in range(200):
+            if fdl.partial_bytes(part) > 2 * MB:
+                break
+            threading.Event().wait(0.02)
+        jobs.stop(job.id)
+        wait(job)
+        text = "\n".join(job.log)
+        self.assertEqual(job.status, "stopped")
+        self.assertIn("下次会从这里接着下", text)
+        self.assertNotRegex(text, "出错|失败|Error")     # 界面按这几个词标红
+        have = fdl.partial_bytes(part)
+        self.assertGreater(have, 0)
+        self.srv.delay, first = 0, self.srv.sent
+        job = jobs.start("tag", "t", run)
+        wait(job)
+        self.assertEqual(job.status, "done", "\n".join(job.log))
+        self.assertLessEqual(self.srv.sent - first, len(BIG) - have + 3 * MB)
+
+    def test_program_stop_still_shows_the_reason(self):
+        """API Key 不对时程序自己停下来：原因照样要显示"""
+        def run(job):
+            job.stop_flag = True
+            raise RuntimeError("API Key 不对")
+        job = jobs.start("tag", "t", run)
+        for _ in range(100):
+            if job.status != "running":
+                break
+            threading.Event().wait(0.02)
+        self.assertEqual(job.error, "API Key 不对")
+        self.assertTrue(any("出错：API Key 不对" in x for x in job.log))
 
     def test_progress_never_over_100(self):
         self.put(LEFT, b"0" * (3 * MB))   # 以前留下的半截文件不能算进进度
