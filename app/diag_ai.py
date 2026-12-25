@@ -856,7 +856,7 @@ class Tools:
 KNOWLEDGE = """\
 - 训练器（WWY LoRA 训练器）：后端 app/server.py（只用标准库），训练在单独的训练环境 env/（PyTorch + sd-scripts + musubi-tuner）里跑。
   Anima / Anima 2.9B / SDXL / MOSS-Image 用 kohya sd-scripts，Krea 2 用 musubi-tuner。底模的配置在 app/models/*.py。
-- 训练器给引擎打的补丁都在 app/vendor/sitecustomize.py（冻结续训、显存保护、Anima 2.9B 按 40 层加载、int8 内核提速等）。
+- 训练器给引擎打的补丁都在 app/vendor/sitecustomize.py（冻结续训、续训步数、显存保护、Anima 2.9B 按 40 层加载、int8 内核提速等）。
 - 「Torch not compiled with CUDA enabled」：训练环境里的 PyTorch 被换成了 CPU 版，用 reinstall_torch。
 - 显存不足：优先 lower_vram（按显存档位调块交换 / 批量 / 分辨率）；有 WebUI / ComfyUI 在占显存时 kill_gpu。
   「CUDA error: out of memory」不一定是显存，内存（RAM）满了也会这样，先 workers_zero。

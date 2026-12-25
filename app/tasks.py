@@ -23,6 +23,7 @@ from models.base import ParamError
 import paths
 import plat
 import settings
+from vendor import sd_resume_fix
 from jobs import kill_tree, decode_line, NO_WINDOW
 
 QUEUE_FILE = os.path.join(paths.DATA, "queue.json")
@@ -403,6 +404,15 @@ def _spe(t):
         return 0
 
 
+def _state_step(d):
+    """训练状态文件夹里记的步数，读不出来返回 None。"""
+    try:
+        with open(os.path.join(d, "train_state.json"), encoding="utf-8") as f:
+            return int(json.load(f)["current_step"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def resume_info(t):
     """这个任务能从哪里接着练：冻结保存的状态 > 每轮保存的训练状态 > 每轮保存的 LoRA。都没有返回 None。"""
     spe = _spe(t)
@@ -447,7 +457,11 @@ def resume_info(t):
     if frozen and frozen["base"] >= base:   # 冻结的进度比每轮保存的更新
         return frozen
     if is_state:
-        return {"mode": "state", "state": path, "base": base, "epoch": ep, "label": f"从第 {ep} 轮保存的训练状态接着练"}
+        r = {"mode": "state", "state": path, "base": base, "epoch": ep, "label": f"从第 {ep} 轮保存的训练状态接着练"}
+        # 续训过的任务，旧版存下的训练状态里步数是从头数的（权重没问题）：按轮数训练时能从文件名算准，明确告诉引擎从哪一步接
+        if (t["params"].get("steps_mode") or "epochs") == "epochs" and _state_step(path) != base:
+            r["initial_step"] = base
+        return r
     return {"mode": "weights", "weights": path, "base": base, "epoch": ep,
             "label": f"从第 {ep} 轮的 LoRA 接着练（没有保存训练状态，优化器会重新开始适应）"}
 
@@ -630,7 +644,11 @@ def _run_task(t):
             base = int(r["base"])
             spe = _spe(t)
             ga = max(1, int(t["params"].get("grad_accum") or 1))
-            if r["mode"] == "state" and spe:   # sd-scripts 续训时内部步数只从「这一轮里第几步」算起，记下差值好把曲线接上
+            r["step_fix"] = r["mode"] == "state" and any(   # 引擎的步数能改对（训练进程里打补丁），就不用再补差值
+                s["kind"] == "train" and sd_resume_fix.can_fix(os.path.join(s["cwd"], "train_network.py")) for s in steps)
+            if r["step_fix"]:
+                r["tb_offset"] = 0
+            elif r["mode"] == "state" and spe:   # 没改的 sd-scripts 续训时内部步数只从「这一轮里第几步」算起，记下差值好把曲线接上
                 e = (base * ga) // spe
                 r["tb_offset"] = int(round(base - (base * ga - e * spe * ga)))
             else:
@@ -792,6 +810,8 @@ def _run_step(t, s, log):
         if r:
             env["LORA_STEP_OFFSET"] = str(r.get("tb_offset") or 0)
             env["LORA_ACTUAL_LR_BASE"] = str(r.get("base") or 0)
+            if r.get("step_fix"):   # 见 app/vendor/sd_resume_fix.py
+                env["LORA_RESUME_STEP_FIX"] = "1"
     with _lock:
         _state["step_kind"] = s["kind"]
     if s["kind"] == "train":
