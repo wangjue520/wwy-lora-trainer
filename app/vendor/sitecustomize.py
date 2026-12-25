@@ -867,3 +867,32 @@ if os.environ.get("LORA_TRAINER"):
             return spec
 
     _sys11.meta_path.insert(0, _AnimaDepthFinder())
+
+
+# ---------------- sd-scripts 断点续训的步数 ----------------
+# 续训跨过整轮时引擎会把前面整轮的步数丢掉，见 sd_resume_fix.py。训练器确认能改才设这个环境变量（同时不再补步数差），
+# 所以这里没改成就直接报错退出：两边对不上的话，存档里的步数会错。
+if os.environ.get("LORA_RESUME_STEP_FIX") == "1":
+    import sys as _sys12
+
+    class _ResumeStepFinder:
+        def find_spec(self, name, path, target=None):
+            if name != "train_network":
+                return None
+            import importlib.util
+            _sys12.meta_path.remove(self)
+            spec = importlib.util.find_spec(name)
+            if spec is None or spec.loader is None:
+                return spec
+
+            def get_code(fullname):   # 不走 .pyc 缓存，也不写缓存
+                import sd_resume_fix
+                src = sd_resume_fix.fix_source(spec.loader.get_source(fullname))
+                if src is None:
+                    raise RuntimeError("续训步数补丁和训练引擎的版本对不上")
+                print("[lora] 续训：步数从总步数接着数", flush=True)
+                return compile(src, spec.origin, "exec", dont_inherit=True)
+            spec.loader.get_code = get_code
+            return spec
+
+    _sys12.meta_path.insert(0, _ResumeStepFinder())

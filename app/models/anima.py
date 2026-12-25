@@ -91,7 +91,10 @@ class Anima(ModelSpec):
 
     def resume_args(self, r):
         if r.get("mode") == "state":
-            return ["--resume", r["state"], "--skip_until_initial_step"]
+            a = ["--resume", r["state"], "--skip_until_initial_step"]
+            if r.get("initial_step"):   # 训练状态里记的步数不对时，以这个为准
+                a += ["--initial_step", str(int(r["initial_step"]))]
+            return a
         if r.get("mode") == "weights":
             return ["--network_weights", r["weights"], "--initial_epoch", str(int(r["epoch"]) + 1)]
         return []
