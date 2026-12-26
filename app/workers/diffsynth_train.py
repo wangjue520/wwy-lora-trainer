@@ -6,11 +6,47 @@
 - 每轮保存的 epoch-N.safetensors 改名成 <保存名称>-00000N.safetensors，最后一轮再存一份 <保存名称>.safetensors
 
 用法：python diffsynth_train.py <训练脚本.py> <保存名称> <日志目录> <每几轮保存(0=只存最后)> <保存位置> -- <训练脚本参数…>"""
+import json
 import os
 import runpy
 import shutil
 import sys
 import time
+
+
+def patch_fp8(cls, fp8_idx):
+    """让 DiffSynth 按 model_paths 里的序号（LORA_DS_FP8=0,1）决定哪些模型用 fp8 存。
+
+    引擎的 --fp8_models 只能按「单个文件路径」匹配，官方分片是一个列表，匹配不上，所以要打这个补丁。
+    引擎经常给 parse_model_configs 加参数（2026-12-11 加了 extra_model_config_file），这里不照抄它的参数表：
+    参数原样转给引擎自己的函数，只在它逐个模型问「怎么存」（parse_vram_config）时按序号改成 fp8。"""
+    orig_parse = cls.parse_model_configs
+
+    def parse_model_configs(self, model_paths=None, *args, **kwargs):
+        if not model_paths:
+            return orig_parse(self, model_paths, *args, **kwargs)
+        total = len(json.loads(model_paths))
+        want = {i for i in fp8_idx if i < total}
+        orig_vram = self.parse_vram_config
+        seen = []
+
+        def parse_vram_config(fp8=False, *a, **kw):
+            i = len(seen)
+            seen.append(i)
+            return orig_vram(fp8 or i in want, *a, **kw)
+
+        self.parse_vram_config = parse_vram_config   # 只盖住这一个对象，用完就还原
+        try:
+            out = orig_parse(self, model_paths, *args, **kwargs)
+        finally:
+            del self.parse_vram_config
+        if len(seen) < total:   # 引擎改了写法，fp8 没生效：直接说清楚，别等到爆显存才发现
+            raise RuntimeError("fp8 省显存没有生效：DiffSynth-Studio 引擎的写法变了，和这一版训练器对不上。"
+                               "请到「训练器设置」把训练器更新到最新版；已经是最新版的话，请把这段日志发给作者。")
+        print(f"fp8 存储：model_paths 第 {sorted(want)} 个", flush=True)
+        return out
+
+    cls.parse_model_configs = parse_model_configs
 
 
 def main():
@@ -22,27 +58,10 @@ def main():
     epochs = int(rest[rest.index("--num_epochs") + 1]) if "--num_epochs" in rest else 1
     lr = float(rest[rest.index("--learning_rate") + 1]) if "--learning_rate" in rest else 1e-4
 
-    # --fp8_models 只能按「单个文件路径」匹配，官方分片是一个列表匹配不上：按 model_paths 里的序号指定（LORA_DS_FP8=0,1）
     fp8_idx = {int(x) for x in (os.environ.get("LORA_DS_FP8") or "").split(",") if x.strip().isdigit()}
     if fp8_idx:
-        import json as _json
         import diffsynth.diffusion.training_module as tm
-        from diffsynth.core import ModelConfig
-        orig_parse = tm.DiffusionTrainingModule.parse_model_configs
-
-        def parse_model_configs(self, model_paths, model_id_with_origin_paths, fp8_models=None, offload_models=None,
-                                quant_options=None, device="cpu"):
-            if not model_paths:
-                return orig_parse(self, model_paths, model_id_with_origin_paths, fp8_models, offload_models, quant_options, device)
-            quant_map = self.parse_quant_options(quant_options)
-            out = []
-            for i, path in enumerate(_json.loads(model_paths)):
-                vc = self.parse_vram_config(fp8=i in fp8_idx, offload=False, device=device)
-                out.append(ModelConfig(path=path, quantize=self.get_quant_config(quant_map, path), **vc))
-            print(f"fp8 存储：model_paths 第 {sorted(fp8_idx)} 个", flush=True)
-            return out
-
-        tm.DiffusionTrainingModule.parse_model_configs = parse_model_configs
+        patch_fp8(tm.DiffusionTrainingModule, fp8_idx)
     import diffsynth.diffusion.runner as runner
     import diffsynth.diffusion.logger as dlog
     writer = None
