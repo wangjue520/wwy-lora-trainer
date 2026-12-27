@@ -29,7 +29,7 @@ SHA = hashlib.sha256(DATA).hexdigest()
 
 class _Server:
     """每条线路一个路径：/<名字>。routes[名字] = {"bps": 限速, "data": 内容, "range": 支持分段, "fail": 出错次数, "slow_after": 下了多少字节后变慢,
-    "drop": 每条连接发这么多字节就断开}"""
+    "drop": 每条连接发这么多字节就断开, "late": 不是从头下时等几秒才给数据}"""
 
     def __init__(self):
         self.routes = {}
@@ -80,10 +80,11 @@ class _Server:
                 self.end_headers()
                 pos = a
                 try:
-                    while pos <= b:
-                        if r.get("drop") is not None and pos - a >= r["drop"]:
-                            return
-                        n = min(32 * 1024, b - pos + 1)
+                    if a and r.get("late"):
+                        time.sleep(r["late"])
+                    end = b if r.get("drop") is None else min(b, a + r["drop"] - 1)
+                    while pos <= end:
+                        n = min(32 * 1024, end - pos + 1)
                         self.wfile.write(data[pos:pos + n])
                         pos += n
                         bps = r.get("bps")
@@ -122,6 +123,7 @@ class FastDownloadTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.logs = []
+        self.real_progress_min = fdl.PROGRESS_MIN
         for k, v in {"PIECE": 256 * 1024, "STEAL_MIN": 128 * 1024, "PROBE_SECONDS": 0.4,
                      "PROBE_BYTES": 512 * 1024, "READ_TIMEOUT": 3, "SAVE_EVERY": 0.2,
                      "PROGRESS_MIN": 64 * 1024, "SLOW_WINDOW": 1.5, "RECHECK_COOLDOWN": 3.0, "SLOW_FLOOR": 0}.items():
@@ -211,7 +213,47 @@ class FastDownloadTest(unittest.TestCase):
         self.srv.routes = {"a": {}}
         path, ok = self.run_dl(["a"])
         self.assertTrue(ok)
-        self.assertLess(self.srv.counts["a"], len(DATA) - 2 * 1024 * 1024 + fdl.PROBE_BYTES + fdl.PIECE)
+        # 多留半兆：服务器数的是发出去的，测速停下时缓冲区里还会多发一截（电脑忙时更多）
+        self.assertLess(self.srv.counts["a"], len(DATA) - 2 * MB + fdl.PROBE_BYTES + fdl.PIECE + MB // 2)
+
+    def test_full_size_part_without_record_is_not_trusted(self):
+        """老版本先占好位置再下：断了会留下一个大小正好、里面是空的文件。没有 sha256 核对不出来，就重新下"""
+        part = os.path.join(self.dir, "model.safetensors.part")
+        with open(part, "wb") as f:
+            f.write(bytes(len(DATA)))
+        self.srv.routes = {"a": {}}
+        path, _ = self.run_dl(["a"], sha256=None)
+        self.assertTrue(self.read(path) == DATA)
+
+    def test_locked_target_keeps_the_record(self):
+        """下完改名时旧文件正被占用：断点记录留着，下次不用重下"""
+        self.srv.routes = {"a": {}}
+        real, part = os.replace, os.path.join(self.dir, "model.safetensors.part")
+
+        def locked(a, b):
+            if a == part:
+                raise PermissionError("被占用")
+            return real(a, b)
+        with mock.patch.object(fdl.os, "replace", locked), self.assertRaises((OSError, fdl.DownloadError)):
+            self.run_dl(["a"], sha256=None)
+        before = self.srv.counts["a"]
+        path, _ = self.run_dl(["a"], sha256=None)
+        self.assertTrue(self.read(path) == DATA)
+        self.assertLess(self.srv.counts["a"] - before, len(DATA) // 2)
+
+    def test_never_asks_for_compressed_content(self):
+        seen = []
+        src = fdl.Source("a", "http://127.0.0.1:9/x", proxy="")
+        c = fdl._Client()
+        if fdl.requests is None:
+            with mock.patch.object(fdl.urllib.request, "Request", side_effect=lambda u, headers: seen.append(headers) or 1 / 0):
+                with self.assertRaises(ZeroDivisionError), c.get(src, {}, 1, 1):
+                    pass
+        else:
+            with mock.patch.object(fdl.requests.Session, "get", side_effect=lambda u, headers, **k: seen.append(headers) or 1 / 0):
+                with self.assertRaises(ZeroDivisionError), c.get(src, {}, 1, 1):
+                    pass
+        self.assertEqual(seen[0]["Accept-Encoding"], "identity")
 
     def test_to_sequential_keeps_contiguous_prefix(self):
         part = os.path.join(self.dir, "x.part")
@@ -430,6 +472,58 @@ class FastDownloadTest(unittest.TestCase):
                 self.assertEqual(self.read(path), DATA)
                 self.assertNotIn("连续出错", "\n".join(self.logs))
                 self.assertLess(self.srv.counts["a"], len(DATA) + MB)      # 断开前下好的没有重下
+
+    def test_many_small_cuts_in_one_piece(self):
+        """一块要断好多次才下完，中间没有哪次能把出错次数清零：只要每次都有进展就得下完"""
+        for lib in self.libs():
+            with self.using(lib), mock.patch.object(fdl, "PIECE", 4 * MB):
+                self.srv.routes = {"a": {"drop": 192 * 1024}}
+                end = time.monotonic() + 20
+                path, ok = self.run_dl(["a"], threads=1, cancel_flag=lambda: time.monotonic() > end)
+                self.assertTrue(ok)
+                self.assertGreater(self.srv.hits["a"], fdl.MAX_ERRORS * 2)
+
+    def test_default_threshold_accepts_short_connections(self):
+        """默认门槛不能太高：每条连接只给 512 KB 的线路也得算能用"""
+        self.assertLessEqual(self.real_progress_min, 512 * 1024)
+
+    def test_lines_that_answer_late_do_not_bounce(self):
+        """两条线路测速都快、真下时都要等一阵才给数据：不能来回换线、一点都下不动"""
+        part = os.path.join(self.dir, "model.safetensors.part")
+        for lib in self.libs():
+            with self.using(lib), mock.patch.object(fdl, "SLOW_WINDOW", 0.8):
+                os.makedirs(self.dir, exist_ok=True)
+                with open(part, "wb") as f:
+                    f.write(DATA[:3 * MB])
+                self.srv.routes = {"a": {"late": 1.5}, "b": {"late": 1.5}}
+                end = time.monotonic() + 15
+                path, ok = self.run_dl(["a", "b"], threads=1, cancel_flag=lambda: time.monotonic() > end)
+                self.assertTrue(ok)
+                self.assertLessEqual("\n".join(self.logs).count("换过去接着下"), 4)
+
+    def test_old_connection_does_not_touch_error_count(self):
+        """换线以后旧连接才断：不能清掉（或加上）出错次数"""
+        src = fdl.Source("a", "http://x/a")
+        src.errors = 3
+        job = fdl._Job(os.path.join(self.dir, "x"), MB, [[0, MB]], [src], 1, lambda: False, self.logs.append)
+        for got in (0, 128 * 1024):
+            def fetch(client, p, s, gen, got=got):
+                p.cur += got
+                job.gen += 1
+                job.stop = True
+                raise fdl.DownloadError("连接中断")
+            job.stop = False
+            with mock.patch.object(job, "_fetch", side_effect=fetch):
+                job.worker()
+            self.assertEqual(src.errors, 3)
+
+    def test_wrong_size_is_refused_without_sha(self):
+        """要下的大小没有一条线路对得上、又没有 sha256：不能拿别的文件凑数"""
+        self.srv.routes = {"old": {"data": DATA[:2 * MB]}}
+        with self.assertRaises(fdl.DownloadError) as cm:
+            self.run_dl(["old"], sha256=None)
+        self.assertIn("不一致", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "model.safetensors")))
 
     def test_probe_drops_source_that_sends_nothing(self):
         for lib in self.libs():

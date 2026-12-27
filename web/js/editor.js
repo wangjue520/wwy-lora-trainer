@@ -81,11 +81,11 @@
       if (strongProse(x)) { hitStrong = true; break; }
       tail.push(x);
     }
-    if (hasDot) return true;
     if (hitStrong) return tail.filter(t => !isProse(t)).length >= 2;
     const title = isTitleTag(s);
     const proseHead = PROSE_HEADS.has(words(s)[0].toLowerCase()) && !title;
     const allOther = prevTags.concat(tail);
+    if (hasDot) return !proseHead || allOther.filter(shortTag).length >= 2;      // 句首是 A / The / She 的多半是描述
     if (!allOther.length) return title;
     if (proseHead) return allOther.filter(shortTag).length >= 2;
     if (title || tail.length >= 2 || prevTags.length >= 2) return true;
@@ -104,7 +104,7 @@
       let start = m.index + (seg.length - seg.trimStart().length);
       if (k || isProse(seg)) {
         const before = k ? seg.slice(0, k.index).trim() : '';
-        if (k && before && (!isProse(before) || isTitleTag(before) || (tags.length && !strongProse(before)))) {
+        if (k && before && (!isProse(before) || isTitleTag(before) || (tags.length && !strongProse(before) && !PROSE_HEADS.has(words(before)[0].toLowerCase())))) {
           tags.push(before); headEnd = m.index + k.index; start = m.index + k.index + k[0].length;
         }
         return { tags, text: cap.slice(start).trim(), sep: tags.length ? cap.slice(headEnd, start) : '' };
@@ -290,6 +290,7 @@
         });
         saving.clear();
       };
+      App.on('uploaded', dir => { if (dir === S.dir) S.stale = true; });
       window.addEventListener('pagehide', beacon);
       window.addEventListener('beforeunload', beacon);
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') P.flush(); });   // 切到别的窗口时顺手存掉
@@ -299,6 +300,7 @@
       const want = App.draft.editor_dir || App.params().dataset_dir || '';
       if (want && want !== S.dir) P.open(want);
       else if (!want) $('#ed-thumbs').innerHTML = '<div class="hint" style="padding:10px">选择一个训练集文件夹开始编辑；反推完点「去编辑这组标签」会自动打开。</div>';
+      else if (S.stale) P.open(want, true);      // 在别的页往这套里传过文件：重新读，不拿旧内容去盖
       else { P.renderTags(); P.renderDetail(); }
     },
     hide() { P.flush(); },
@@ -322,6 +324,7 @@
       await P.flush();
       let d;
       try { d = await api('editor.load', { dir, ext: ext() }); } catch (e) { App.toast(e.message, 'bad'); return; }
+      S.stale = false;
       const same = keep && dir === S.dir;
       const curPath = same && S.items[S.cur] ? S.items[S.cur].path : null;
       const selPaths = same ? new Set([...S.sel].map(i => S.items[i] && S.items[i].path)) : null;

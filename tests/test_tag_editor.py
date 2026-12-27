@@ -53,6 +53,19 @@ class Base(unittest.TestCase):
             return f.read().strip()
 
 
+class SaveOne(unittest.TestCase):
+    def test_new_caption_since_loaded(self):
+        """打开编辑页时没有标签、后来传进来一个：不能被编辑页的旧内容盖掉"""
+        import dataset
+        with tempfile.TemporaryDirectory() as d:
+            img = os.path.join(d, "1.png")
+            open(img, "wb").close()
+            with open(os.path.join(d, "1.txt"), "w", encoding="utf-8") as f:
+                f.write("uploaded")
+            self.assertEqual(dataset.save_one(d, img, "typed", base=None, known=True)["current"], "uploaded")
+            self.assertTrue(dataset.save_one(d, img, "typed", base="uploaded", known=True)["ok"])
+
+
 class Parse(unittest.TestCase):
     def test_mixed(self):
         tags, text, sep = cu.parse_caption("k2, 1girl, mosaic censoring. A girl is standing, looking at viewer. She smiles.\n")
@@ -261,6 +274,12 @@ class LeadingCapitalTag(unittest.TestCase):
         # 混合标注（标签 + 句号 + 自然语言）最前或末尾加画风标签
         ("Kinu Nishimura Style, 1girl, solo. A girl is standing, looking at viewer.", 3, "A girl is standing, looking at viewer."),
         ("1girl, Kinu Nishimura Style. A girl is standing, looking at viewer.", 2, "A girl is standing, looking at viewer."),
+        ("1girl, solo, The Legend of Zelda. She is standing near the tree.", 3, "She is standing near the tree."),
+        # 描述的第一句短、用逗号断开，后面还有句子：不能拆成标签
+        ("A young woman, wearing a red coat. She smiles at the viewer.", 0,
+         "A young woman, wearing a red coat. She smiles at the viewer."),
+        ("k2, A young woman, wearing a red coat. She smiles at viewer.", 1,
+         "A young woman, wearing a red coat. She smiles at viewer."),
         # 真正的自然语言句子（含角色名开头的短分句、无句号短句、触发词接句子）仍保持为句子
         ("A girl stands in a field, holding a sword, looking at the viewer.", 0,
          "A girl stands in a field, holding a sword, looking at the viewer."),

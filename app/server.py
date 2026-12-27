@@ -262,8 +262,8 @@ def _ds_restore(a):
 
 
 @api("ds.empty_trash")
-def _ds_empty_trash(_):
-    return dsmanager.empty_trash()
+def _ds_empty_trash(a):
+    return dsmanager.empty_trash(a.get("ids"))
 
 
 @api("upload.check")
@@ -290,7 +290,7 @@ def _dataset_clean(a):
 @api("fs.list")
 def _fs_list(a):
     p = a.get("path") or ""
-    exts = tuple(a.get("exts") or ())
+    exts = tuple(str(x).lower() for x in a.get("exts") or ())
     if not p or not os.path.isdir(p):
         if os.name == "nt":
             return {"path": "", "parent": "", "dirs": [{"name": f"{d}:\\", "path": f"{d}:\\"} for d in string.ascii_uppercase
@@ -593,6 +593,12 @@ def _tag_test(a):
 
 
 # ---- 图片爬取（Danbooru） ----
+def _on(d, job):
+    """记下这个作业在读写哪个训练集：它结束之前不让改名和删除（见 dsmanager._in_use）。返回作业 id。"""
+    job.dataset_dir = d
+    return job.id
+
+
 @api("crawl.start")
 def _crawl_start(a):
     import crawler
@@ -608,7 +614,7 @@ def _crawl_start(a):
             return crawler.run(job, cfg)
         except crawler.CrawlError as e:
             raise RuntimeError(str(e))
-    return jobs.start("crawl", f"Danbooru 爬取 · {cfg.get('tags', '')[:30]}", work).id
+    return _on(cfg.get("out_dir"), jobs.start("crawl", f"Danbooru 爬取 · {cfg.get('tags', '')[:30]}", work))
 
 
 @api("crawl.plan_dir")
@@ -767,8 +773,8 @@ def _trigger_ai(a):
     if not os.path.isdir(d):
         raise ValueError("训练集文件夹不存在")
     training = bool(tasks.running_pids())   # 正在训练时不用本地模型兜底（会抢显存）
-    return jobs.start("trigger_ai", "AI 整理触发词", trigger_ai.run, d, a.get("ext") or ".txt", a.get("api"), a.get("hints"),
-                      allow_local=not training).id
+    return _on(d, jobs.start("trigger_ai", "AI 整理触发词", trigger_ai.run, d, a.get("ext") or ".txt", a.get("api"), a.get("hints"),
+                             allow_local=not training))
 
 
 @api("trigger.apply")
@@ -817,7 +823,7 @@ def _editor_load(a):
 
 @api("editor.save")
 def _editor_save(a):
-    return dataset.save_one(a["dir"], a["path"], a.get("text") or "", a.get("ext") or ".txt", a.get("base"))
+    return dataset.save_one(a["dir"], a["path"], a.get("text") or "", a.get("ext") or ".txt", a.get("base"), known="base" in a)
 
 
 @api("editor.batch")
@@ -1003,7 +1009,7 @@ def _editor_rewrite(a):
             raise RuntimeError("改写出错，看上面的日志（已改好的可以在标签编辑页「撤销批量」还原）")
         return dict(st, dataset_dir=d)
 
-    return jobs.start("rewrite", f"AI 改写描述（{label}）· {len(items)} 条", run).id
+    return _on(d, jobs.start("rewrite", f"AI 改写描述（{label}）· {len(items)} 条", run))
 
 
 @api("edit.make_controls")
@@ -1054,7 +1060,7 @@ def _edit_make_controls(a):
         job.write(f"{names.get(mode, mode)}原图 {st['made']} 张 → {out}")
         return dict(st, out_dir=out)
 
-    return jobs.start("edit", f"自动造原图（{names.get(mode, mode)}）· {len(files)} 张", run).id
+    return _on(d, jobs.start("edit", f"自动造原图（{names.get(mode, mode)}）· {len(files)} 张", run))
 
 
 @api("video.tools")
@@ -1117,7 +1123,7 @@ def _video_tools(a):
             job.write(f"输出到：{out}（{res['made']} 个视频，标签一起复制了）")
         return res
 
-    return jobs.start("video", title, run).id
+    return _on(d, jobs.start("video", title, run))
 
 
 @api("engines.extra")
@@ -1287,7 +1293,8 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin") or ""
         n = self.headers.get("Content-Length") or "0"
         n = int(n) if n.isdigit() else -1
-        if not 0 <= n <= dsmanager.CHUNK or not dsmanager.origin_ok(origin, self.headers.get("Host")):
+        if not 0 <= n <= dsmanager.CHUNK or not dsmanager.origin_ok(
+                origin, self.headers.get("Host"), self.headers.get("X-Forwarded-Host")):
             self.close_connection = True
             return self._send(403, {"ok": False, "error": "不允许的上传"})
         extra = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin else {}

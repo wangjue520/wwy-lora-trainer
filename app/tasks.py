@@ -454,6 +454,11 @@ def resume_info(t):
         return frozen
     (ep, is_state), path = best
     base = int(round(ep * spe))
+    if is_state and (t["params"].get("steps_mode") or "epochs") != "epochs":
+        # 按总步数练：最后一轮练不满，「总步数 ÷ 轮数」比真正的每轮步数小，起点会算少。状态文件里记的步数说得通就用它（引擎也是从那一步接）
+        n = _state_step(path)
+        if n and base <= n < (ep * spe * total_ep / (total_ep - 1) if total_ep > 1 else base + 1):
+            base = n
     if frozen and frozen["base"] >= base:   # 冻结的进度比每轮保存的更新
         return frozen
     if is_state:
@@ -993,7 +998,7 @@ def list_samples(t):
         for fn in os.listdir(d):
             if not fn.lower().endswith((".png", ".jpg", ".webp", ".mp4")) or not fn.startswith(name + "_"):   # H3 视频测试出 mp4
                 continue
-            m = re.search(r"_(e?)(\d{6})_(\d{2})_(\d{14})(?:_(\d+))?", fn[len(name):])
+            m = re.match(r"_(e?)(\d{6})_(\d{2})_(\d{14})(?:_(\d+))?", fn[len(name):])     # 从头对：cat 的图不能算上 cat_v2 的
             if not m:
                 continue
             # 不在这个任务训练期间的是同名的别的任务 / 上次训练留下的。文件修改时间、文件名里的出图时间有一个对得上就算：
@@ -1004,11 +1009,12 @@ def list_samples(t):
                 mine = lo <= os.path.getmtime(fp) <= hi
             except OSError:
                 continue
-            if not mine:
-                try:
-                    mine = lo <= time.mktime(time.strptime(m.group(4), "%Y%m%d%H%M%S")) <= hi
-                except (ValueError, OverflowError):
-                    mine = True
+            try:
+                made = time.mktime(time.strptime(m.group(4), "%Y%m%d%H%M%S"))
+                # 差一天以上就不是时区的事了：以前的图刚被复制 / 还原回来，修改时间才变新的（清空测试图时会连它一起删）
+                mine = made >= lo - 26 * 3600 if mine else lo <= made <= hi
+            except (ValueError, OverflowError):
+                mine = True
             if not mine:
                 continue
             res.append({"file": fp, "name": fn, "epoch": bool(m.group(1)), "num": int(m.group(2)),
