@@ -7,6 +7,7 @@
 - 模型信息：<名字>.civitai.info（启动器读 trainedWords 当触发词、baseModel 当底模、tags 当类型）
 - WebUI 的 LoRA 卡片：<名字>.json（activation text = 触发词）"""
 import filecmp
+import hashlib
 import json
 import os
 import re
@@ -49,7 +50,8 @@ def targets():
         if k in seen:
             return
         seen.add(k)
-        res.append(dict(id=str(len(res)), kind=kind, label=label, dir=d, **kw))
+        # 用位置当编号：发送前会重新找一遍，中间拔了移动硬盘的话，按顺序编号会送错地方
+        res.append(dict(id=hashlib.sha1(k.encode("utf-8", "replace")).hexdigest()[:12], kind=kind, label=label, dir=d, **kw))
 
     for root, cfg in _configs():
         lib = scanner.resolve_launcher_path(root, cfg.get("model_library_path"))
@@ -202,7 +204,9 @@ def send(task_id, lora_path, target_ids, typ="", trigger="", preview=None, overw
     all_t = {x["id"]: x for x in targets()}
     chosen = [all_t[i] for i in target_ids if i in all_t]
     if not chosen:
-        raise ValueError("请选择要送到哪里")
+        raise ValueError("请选择要送到哪里" if not target_ids else "选的位置已经不在了（硬盘拔了，或者文件夹被移走），重新打开这个窗口再选")
+    if len(chosen) < len(set(target_ids)):
+        raise ValueError("选的位置里有一个已经不在了（硬盘拔了，或者文件夹被移走），重新打开这个窗口再选")
     base = _base_label(t)
     name = os.path.splitext(os.path.basename(lora_path))[0]
     tag = dict(TYPES).get(typ, "")

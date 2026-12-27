@@ -412,13 +412,13 @@ def _weak_is_tag(seg, prev_tags, rest_segs):
             hit_strong = True
             break
         tail.append(x)
-    if has_dot:
-        return True
     if hit_strong:
         return sum(1 for t in tail if not is_prose(t)) >= 2
     title = _is_title_tag(s)
     prose_head = s.split()[0].lower() in _PROSE_HEADS and not title
     all_other = list(prev_tags) + tail
+    if has_dot:      # 后面跟着「xxx. 句子」：句首是 A / The / She 的多半是描述（「A young woman, wearing a red coat. She …」）
+        return sum(1 for t in all_other if _short_tag(t)) >= 2 if prose_head else True
     if not all_other:
         return title
     if prose_head:
@@ -450,7 +450,8 @@ def parse_caption(cap):
         if k or is_prose(seg):
             if k:
                 before = seg[:k.start()].strip()
-                if before and (not is_prose(before) or _is_title_tag(before) or (tags and not _strong_prose(before))):
+                if before and (not is_prose(before) or _is_title_tag(before) or (
+                        tags and not _strong_prose(before) and before.split()[0].lower() not in _PROSE_HEADS)):
                     tags.append(before)
                     head_end = m.start() + k.start()
                     start = m.start() + k.end()

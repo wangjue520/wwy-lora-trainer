@@ -108,7 +108,11 @@ class ResumeInfo(unittest.TestCase):
         self.assertEqual(a[a.index("--initial_step") + 1], "9")
 
     def test_steps_mode_trusts_state(self):   # 按总步数训练时每轮步数算不准，以训练状态里的为准
-        self.assertNotIn("--initial_step", models.get("anima").resume_args(self.info(12, steps_mode="steps")))
+        r = self.info(11, steps_mode="steps")       # 15 步 ÷ 5 轮算出来是 9，其实练到了第 11 步
+        self.assertEqual(r["base"], 11)
+        self.assertNotIn("--initial_step", models.get("anima").resume_args(r))
+        self.assertEqual(self.info(3, steps_mode="steps")["base"], 9)       # 旧版存错的步数不信
+        self.assertEqual(self.info(14, steps_mode="steps")["base"], 9)
 
 
 if __name__ == "__main__":

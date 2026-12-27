@@ -84,7 +84,8 @@ def handle(h):
     h.close_connection = True
     if "websocket" not in (h.headers.get("Upgrade") or "").lower() or not key:
         return h._send(400, {"ok": False, "error": "这里只收 WebSocket"})
-    if not h.headers.get("Origin") or not dsmanager.origin_ok(h.headers.get("Origin"), h.headers.get("Host")):
+    if not h.headers.get("Origin") or not dsmanager.origin_ok(h.headers.get("Origin"), h.headers.get("Host"),
+                                                                 h.headers.get("X-Forwarded-Host")):
         return h._send(403, {"ok": False, "error": "不允许的上传"})
     acc = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
     h.connection.settimeout(180)     # 对方断网没说再见的，别一直占着线程

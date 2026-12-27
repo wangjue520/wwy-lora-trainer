@@ -28,9 +28,13 @@ class Stopped(RuntimeError):
 
 def _sources(repo, file, sha=None, size=None):
     tok = settings.load().get("hf_token")
-    return fdl.with_routes(fdl.model_sources(repo, file, sha, size, hf_first=not settings.is_cn(),
-                                             hf_headers={"Authorization": f"Bearer {tok}"} if tok else None),
-                           [p for _, p in netpick.routes() if p])
+    srcs = fdl.model_sources(repo, file, sha, size, hf_first=not settings.is_cn(),
+                             hf_headers={"Authorization": f"Bearer {tok}"} if tok else None)
+    proxies = [p for _, p in netpick.routes() if p]
+    if not proxies:             # 梯子关了、系统代理设置还留着：明确走直连，不然每条线路都会去连那个死代理
+        for s in srcs:
+            s.proxy = ""
+    return fdl.with_routes(srcs, proxies)
 
 
 def _fetch(job, items):

@@ -87,6 +87,16 @@ class LauncherSendTargets(unittest.TestCase):
             ("comfyui", os.path.normpath(comfy)),
         })
 
+    def test_target_id_does_not_shift(self):
+        """打开发送窗口以后拔了一块盘：后面的目标不能顶上来变成它"""
+        a, b = (self._mk_comfy(os.path.join(self.tmp, n, "ComfyUI")) for n in ("a", "b"))
+        self._write_installs([{"type": "comfyui", "path": a}, {"type": "comfyui", "path": b}])
+        before = {t["dir"]: t["id"] for t in ls.targets()}
+        self._write_installs([{"type": "comfyui", "path": b}])
+        after = {t["dir"]: t["id"] for t in ls.targets()}
+        self.assertEqual((len(before), len(after)), (2, 1))
+        self.assertEqual(after.items() - before.items(), set())
+
     def test_legacy_v2_top_level_webui_root(self):
         pkg = os.path.join(self.tmp, "legacy")
         comfy = self._mk_comfy(os.path.join(pkg, "ComfyUI"))

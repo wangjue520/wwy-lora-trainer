@@ -4,6 +4,7 @@
 标签比较一律用 captionutil.norm_tag：大小写、下划线 / 空格、转义括号不同的写法算同一个标签。
 标签文件按「标签段 + 自然语言段」拆开处理（captionutil.parse_caption），批量增删只动标签段，句子原样保留。"""
 import collections
+import hashlib
 import json
 import os
 import re
@@ -102,14 +103,15 @@ def _same(a, b):
     return (a or "").strip() == (b or "").strip()
 
 
-def save_one(d, img, text, ext=".txt", base=None):
-    """base：界面上次从文件读到 / 写进去的内容。文件被别的程序改过（比如反推正在写）时不覆盖，把文件里的新内容返回给界面。"""
+def save_one(d, img, text, ext=".txt", base=None, known=False):
+    """known：界面读过这张图的标签，base 是 None 就表示那时还没有标签文件。
+    base：界面上次从文件读到 / 写进去的内容。文件被别的程序改过（比如反推正在写）时不覆盖，把文件里的新内容返回给界面。"""
     if not _inside(d, img):
         raise ValueError("文件不在训练集里")
     cur, st = cu.read_caption_ex(img, ext)
     if st == "bad":
         raise ValueError("这个标签文件不是 UTF-8 编码，直接保存会变成乱码。先在「标签体检」里把它转成 UTF-8")
-    if base is not None and cur is not None and not _same(cur, base) and not _same(cur, text):
+    if (base is not None or known) and cur is not None and not _same(cur, base) and not _same(cur, text):
         return {"ok": False, "conflict": True, "current": cur}
     cu.write_caption(img, text, ext)
     return {"ok": True}
@@ -117,10 +119,28 @@ def save_one(d, img, text, ext=".txt", base=None):
 
 # ---------------- 备份 / 撤销 ----------------
 def _bk_dir(d):
-    key = re.sub(r"[^\w]+", "_", os.path.abspath(d))[-80:]
-    p = os.path.join(paths.BACKUPS, key)
-    os.makedirs(p, exist_ok=True)
+    """这套训练集的撤销记录放哪。名字里带完整路径的摘要：「角色-A」和「角色 A」不能共用一个文件夹。"""
+    full = os.path.abspath(d)
+    key = re.sub(r"[^\w]+", "_", full)[-80:]
+    p = os.path.join(paths.BACKUPS, key[-60:] + "_" + hashlib.sha1(os.path.normcase(full).encode("utf-8", "replace")).hexdigest()[:10])
+    if not os.path.isdir(p):
+        os.makedirs(p, exist_ok=True)
+        _adopt_backups(os.path.join(paths.BACKUPS, key), p, full)
     return p
+
+
+def _adopt_backups(old, p, full):
+    """旧版没有摘要的文件夹里，图片在这套训练集里的那些记录搬过来。"""
+    k = os.path.normcase(full) + os.sep
+    for x in os.listdir(old) if os.path.isdir(old) else []:
+        src = os.path.join(old, x)
+        try:
+            with open(src, encoding="utf-8") as fh:
+                files = list(json.load(fh).get("files") or {})
+            if files and os.path.normcase(os.path.abspath(files[0])).startswith(k):
+                os.replace(src, os.path.join(p, x))
+        except (OSError, ValueError, AttributeError):
+            pass
 
 
 def move_backups(old, new):
@@ -128,18 +148,22 @@ def move_backups(old, new):
     a, b = _bk_dir(old), _bk_dir(new)
     old, new = os.path.abspath(old), os.path.abspath(new)
     fix = lambda f: new + f[len(old):] if f.startswith(old + os.sep) else f
-    for x in os.listdir(a):
+    if a == b:
+        return
+    for x in _backups(old):
         try:
             with open(os.path.join(a, x), encoding="utf-8") as fh:
                 snap = json.load(fh)
             for k in ("files", "after"):
                 if isinstance(snap.get(k), dict):
                     snap[k] = {fix(f): v for f, v in snap[k].items()}
-            with open(os.path.join(b, x), "w", encoding="utf-8") as fh:
+            tmp = os.path.join(b, x + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(snap, fh, ensure_ascii=False)
+            os.replace(tmp, os.path.join(b, x))
+            os.remove(os.path.join(a, x))       # 新的写好了才删旧的
         except (OSError, ValueError, AttributeError):
             pass
-        os.remove(os.path.join(a, x))
 
 
 def _backups(d):

@@ -92,6 +92,18 @@ class Why(Tmp):
             os.utime(os.path.join(d, fn), (mt, mt))
         self.assertEqual({x["name"] for x in tasks.list_samples(self.t)}, {off, copied})
 
+    def test_other_lora_and_restored_old_pictures_are_not_mine(self):
+        """清空测试图按这个列表删：名字更长的别的 LoRA、刚从备份还原回来的旧图都不能算进来"""
+        d = os.path.join(self.out, "sample")
+        os.makedirs(d)
+        now = time.time()
+        stamp = lambda t: time.strftime("%Y%m%d%H%M%S", time.localtime(t))
+        name = self.t["params"]["output_name"]
+        mine = f"{name}_e000001_00_{stamp(now)}_42.png"
+        for fn in (mine, f"{name}_v2_e000001_00_{stamp(now)}_42.png", f"{name}_e000001_00_{stamp(now - 30 * 86400)}_42.png"):
+            open(os.path.join(d, fn), "wb").close()
+        self.assertEqual([x["name"] for x in tasks.list_samples(self.t)], [mine])
+
     def test_reasons(self):
         self.assertIn("没有出图记录", self.why())
         self.put("commands.txt", "--sample_prompts x --sample_every_n_epochs 5")

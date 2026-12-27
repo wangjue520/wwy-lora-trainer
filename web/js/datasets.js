@@ -123,8 +123,9 @@
         body.append(r);
       });
       App.modal({ title: '回收站', body, buttons: [{ label: '关闭' }, { label: '清空回收站', cls: 'btn-danger', fn: async () => {
-        if (!await App.confirm('清空回收站', `彻底删除回收站里的 ${S.trash.length} 套训练集，<b>不能恢复</b>。`, '彻底删除', true)) return false;
-        await api('ds.empty_trash'); P.load();
+        const ids = S.trash.map(t => t.id);      // 只删这时看到的：别的页面刚移进来的不算
+        if (!await App.confirm('清空回收站', `彻底删除回收站里的 ${ids.length} 套训练集，<b>不能恢复</b>。`, '彻底删除', true)) return false;
+        await api('ds.empty_trash', { ids }); P.load();
       } }] });
     },
   };

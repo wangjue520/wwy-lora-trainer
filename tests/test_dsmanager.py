@@ -337,12 +337,122 @@ class Review(Base):
             with open(dataset._latest_backup(back), encoding="utf-8") as f:
                 self.assertEqual(list(json.load(f)["files"]), [os.path.join(back, "1.png")])
 
+    def test_undo_records_survive_a_rename_to_a_similar_name(self):
+        """「角色-A」改成「角色 A」：以前两个名字用同一个记录文件夹，搬的时候把刚写好的全删了"""
+        import dataset
+        with mock.patch.object(dataset.paths, "BACKUPS", os.path.join(self.tmp, "bk")):
+            d = D.create("角色-A")
+            dataset._backup(d, [self.write(d, "1.png")], ".txt", "批量")
+            new = D.rename(d, "角色 A")
+            self.assertEqual(dataset.history(new)[0]["count"], 1)
+            self.assertEqual(dataset.history(D.create("角色-A")), [])
+            with mock.patch.object(dataset.json, "dump", side_effect=OSError("盘满了")):
+                last = D.rename(new, "角色_B")
+            self.assertEqual(len(os.listdir(dataset._bk_dir(new))), 1, "没写成功就不能删原来的")
+            self.assertTrue(os.path.isdir(last))
+
+    def test_old_undo_folder_is_adopted(self):
+        import dataset
+        with mock.patch.object(dataset.paths, "BACKUPS", os.path.join(self.tmp, "bk")):
+            d = D.create("a")
+            old = os.path.join(dataset.paths.BACKUPS, dataset.re.sub(r"[^\w]+", "_", os.path.abspath(d))[-80:])
+            os.makedirs(old)
+            for n, f in (("20260101_000000.json", os.path.join(d, "1.png")), ("20260102_000000.json", os.path.join(D.ROOT, "b", "1.png"))):
+                with open(os.path.join(old, n), "w", encoding="utf-8") as fh:
+                    json.dump({"files": {f: "x"}}, fh)
+            self.assertEqual(dataset._backups(d), ["20260101_000000.json"])
+            self.assertEqual(os.listdir(old), ["20260102_000000.json"])
+
+    def test_unfinished_tagging_follows(self):
+        """没反推完的训练集改名后，原来的名字又建了一套：继续反推不能跑到新的那套上"""
+        import tagging
+        with mock.patch.object(tagging, "RESUME", os.path.join(self.tmp, "r.json")):
+            d = D.create("a")
+            img = self.write(d, "1.png")
+            with open(tagging.RESUME, "w", encoding="utf-8") as f:
+                json.dump({"cfg": {"dataset_dir": d, "mode": "wd14"}, "files": [img], "done": 1, "total": 2}, f)
+            new = D.rename(d, "b")
+            self.assertEqual(tagging.resume_info(full=True)["cfg"]["dataset_dir"], new)
+            self.assertEqual(tagging.resume_info(full=True)["files"], [os.path.join(new, "1.png")])
+            tid = D.remove(new)
+            self.assertIsNone(tagging.resume_info())
+            self.assertEqual(tagging.resume_info(full=True, trashed=True)["cfg"]["dataset_dir"], os.path.join(D.TRASH, tid))
+            self.assertEqual(tagging.resume_info(full=True)["cfg"]["dataset_dir"] if D.restore(tid) else "", new)
+
+    def test_every_job_that_touches_files_blocks_rename(self):
+        d = D.create("a")
+        for kind in ("tag", "rewrite", "crawl", "edit", "video", "trigger_ai"):
+            job = mock.Mock(dataset_dir=d)
+            with mock.patch("jobs.find_running", lambda k: [job] if k == kind else []):
+                for f in (lambda: D.rename(d, "b"), lambda: D.remove(d)):
+                    with self.assertRaises(ValueError, msg=kind):
+                        f()
+        self.assertTrue(os.path.isdir(d))
+
+    def test_empty_trash_only_what_was_shown(self):
+        a, b = D.remove(D.create("a")), D.remove(D.create("b"))
+        self.assertEqual(D.empty_trash([a]), 1)
+        self.assertEqual(os.listdir(D.TRASH), [b])
+
+    def test_trash_is_not_a_dataset(self):
+        D.remove(D.create("a"))
+        for f in (lambda: D.rename(D.TRASH, "x"), lambda: D.remove(D.TRASH)):
+            with self.assertRaises(ValueError):
+                f()
+
+    def test_same_name_other_format_counts_as_existing(self):
+        """001.png 会和已有的 001.jpg 共用 001.txt"""
+        d = D.create("a")
+        self.write(d, "001.jpg", b"old")
+        self.write(d, "001.txt", b"old tags")
+        self.assertEqual(D.begin(d, [{"name": "001.png", "size": 1}, {"name": "002.png", "size": 1}], "ask"), {"exists": ["001.png"]})
+        self.send(d, [("001.png", b"new"), ("001.txt", b"new tags")])
+        self.assertEqual(self.read(d, "001.txt"), b"old tags")
+        self.assertEqual((self.read(d, "001(1).png"), self.read(d, "001(1).txt")), (b"new", b"new tags"))
+        self.send(d, [("x.jpg", b"1"), ("x.png", b"2")])           # 用户自己就是这么放的：不管
+        self.assertTrue(os.path.isfile(os.path.join(d, "x.png")))
+
+    def test_pairs_are_renamed_together(self):
+        """编辑训练集「都保留」：目标图改名，原图也要跟着，不然配到别人的原图上"""
+        d = D.create("a")
+        for n in ("a.png", "a.txt", "_原图/a_0.png", "_原图/a_1.png"):
+            self.write(d, n, b"old")
+        self.send(d, [("a.png", b"new"), ("a.txt", b"new"), ("_原图/a_0.png", b"n0"), ("_原图/a_1.png", b"n1"), ("b_1.png", b"b")])
+        self.assertEqual(self.read(d, "_原图", "a_0.png"), b"old")
+        from models.base import control_pairs
+        got = {os.path.basename(t): [os.path.basename(x) for x in c] for t, c in control_pairs(d, os.path.join(d, "_原图"))["pairs"]}
+        self.assertEqual(got, {"a.png": ["a_0.png", "a_1.png"], "a(1).png": ["a(1)_0.png", "a(1)_1.png"]})
+        self.assertEqual(self.read(d, "_原图", "a(1)_0.png"), b"n0")
+        self.assertTrue(os.path.isfile(os.path.join(d, "b_1.png")))
+
+    def test_target_busy_for_a_moment(self):
+        """要覆盖的旧图正好在生成缩略图：等一下再换，不能整批停掉"""
+        d = D.create("a")
+        dst, real, n = self.write(d, "1.png", b"old"), os.replace, []
+
+        def busy(a, b):
+            if b == dst and len(n) < 2:
+                n.append(1)
+                raise PermissionError("正在使用")
+            return real(a, b)
+        with mock.patch.object(D.os, "replace", busy):
+            self.send(d, [("1.png", b"new")], "overwrite")
+        self.assertEqual((len(n), self.read(dst)), (2, b"new"))
+
     def test_pair_folders_and_audio(self):
         self.assertEqual(D.safe_rel("_原图/1.png"), os.path.join("_原图", "1.png"))
         self.assertEqual(D.safe_rel("1.wav"), "1.wav")
 
 
 class Origin(unittest.TestCase):
+    def test_reverse_proxy(self):
+        ok = D.origin_ok
+        self.assertTrue(ok("https://a.example.com", "A.example.com:443"))
+        self.assertTrue(ok("https://a.example.com", "10.0.0.2:28111", "a.example.com"))
+        self.assertFalse(ok("https://evil.com", "a.example.com", "a.example.com"))
+        self.assertFalse(ok("https://a.example.com:8443", "a.example.com"))
+        self.assertFalse(ok("https://evil.com", "", ""))
+
     def test_origin(self):
         with mock.patch.object(D, "xgc_id", lambda: "abc123xyz000"):
             ok = lambda o, h="abc123xyz000-28111.container.x-gpu.com": D.origin_ok(o, h)

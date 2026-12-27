@@ -51,7 +51,7 @@ SLOW_RATIO = 1 / 3                # 低于当前线路测速结果的三分之�
 RECHECK_COOLDOWN = 60.0           # 测过一次没找到更快的，隔这么久再测
 SWITCH_GAIN = 1.5                 # 别的线路要快这么多倍才换
 MAX_ERRORS = 5                    # 一条线路连续出错这么多次就不用了
-PROGRESS_MIN = 1024 * 1024        # 断开之前收到过这么多，说明线路能用：接着下，不算连续出错
+PROGRESS_MIN = 64 * 1024          # 断开之前收到过这么多，说明线路能用：接着下，不算连续出错
 SAVE_EVERY = 3.0
 SMALL = 8 * 1024 * 1024           # 比这小的文件一条连接直接下，不值得测速
 OLD_TRAINER_CHUNK = 64 * 1024 * 1024   # 训练器 0.1.11 及以前的断点按这个大小的整块记
@@ -195,7 +195,8 @@ class _Client:
 
     @contextmanager
     def get(self, src, headers, connect_timeout, read_timeout):
-        h = {"User-Agent": UA, **src.headers, **headers}
+        # 按字节位置续传、按 Content-Length 比大小：不能让 requests 默认要压缩过的内容
+        h = {"User-Agent": UA, "Accept-Encoding": "identity", **src.headers, **headers}
         if requests is not None:
             s = self._sess.get(src.proxy)
             if s is None:
@@ -248,8 +249,8 @@ def _state_path(part):
     return part + ".json"
 
 
-def _load_state(part, size):
-    """→ 还没下的区间 [[起, 止)…]；没有记录 / 对不上就当从头下"""
+def _load_state(part, size, sure=True):
+    """→ 还没下的区间 [[起, 止)…]；没有记录 / 对不上就当从头下。sure：下完有 sha256 可以核对"""
     try:
         with open(_state_path(part), encoding="utf-8") as f:
             st = json.load(f)
@@ -270,7 +271,8 @@ def _load_state(part, size):
         have = os.path.getsize(part)
     except OSError:
         return [[0, size]]
-    if 0 < have <= size:
+    # 正好是完整大小又没有记录的：可能是老版本先占好位置、还没下完就断了的空文件，核对不了就重新下
+    if 0 < have < size or have == size and sure:
         return [[have, size]] if have < size else []
     _remove(part)
     return [[0, size]]
@@ -491,9 +493,11 @@ class _Job:
                     ok = self._fetch(client, p, src, gen)
                 except Exception as e:      # 一律退回重下：线程要是死在这里，它手上那块就没人下了，会一直卡住
                     ok = False
-                    if p.cur - start >= PROGRESS_MIN:
+                    if gen != self.gen or self.stop:
+                        pass                    # 已经换了线路 / 正在停：旧连接的结果不算数
+                    elif p.cur - start >= PROGRESS_MIN:
                         src.errors = 0
-                    elif gen == self.gen and not self.stop:
+                    else:
                         src.errors += 1
                         if src.errors >= MAX_ERRORS and not src.dead:
                             src.dead = True
@@ -566,10 +570,12 @@ def download(sources, dest_dir, name, size=None, sha256=None, progress_cb=None, 
     if not usable:
         raise DownloadError(f"没有能分段下载的线路：{speeds}")
     if size and real != size:
+        if not sha256:       # 没有 sha256 就查不出下错了文件，不能换成别的大小
+            raise DownloadError(f"线路上的文件大小（{real}）和要下的（{size}）不一致，没法确认是不是同一个文件：{speeds}")
         log(f"线路报的文件大小（{real}）和目录里记的（{size}）不一样，按线路的下（下完照样校验）")
     size = real
 
-    todo = _load_state(part, size)
+    todo = _load_state(part, size, bool(sha256))
     if not os.path.isfile(part):
         open(part, "wb").close()
         todo = [[0, size]]
@@ -586,6 +592,7 @@ def download(sources, dest_dir, name, size=None, sha256=None, progress_cb=None, 
     samples = [(time.monotonic(), job.done)]
     last_save = last_check = time.monotonic()
     cancelled_now = False
+    switched_at = -1          # 上次换线时下了多少字节
     try:
         while any(t.is_alive() for t in ts):
             time.sleep(0.25)
@@ -613,11 +620,13 @@ def download(sources, dest_dir, name, size=None, sha256=None, progress_cb=None, 
                     job.src = rest[0]
                     job.gen += 1
                 log(f"改用 {job.src.label} 接着下")
-                samples, last_check = [(now, job.done)], now
+                samples, last_check, switched_at = [(now, job.done)], now, job.done
                 continue
             # 持续低速：测一下别的线路，明显更快就换
             span = now - samples[0][0]
-            if span >= SLOW_WINDOW * 0.9 and now - last_check >= SLOW_WINDOW:
+            # 刚换过来的线路还一点数据都没给：先等它（一直不给会超时算出错）。
+            # 不等的话，几条都是测速快、真下时要等很久的线路会来回换，永远下不动
+            if span >= SLOW_WINDOW * 0.9 and now - last_check >= SLOW_WINDOW and job.done != switched_at:
                 bps = (job.done - samples[0][1]) / span
                 if bps < SLOW_FLOOR or bps < job.src.bps * SLOW_RATIO:
                     last_check = now + RECHECK_COOLDOWN - SLOW_WINDOW
@@ -631,6 +640,7 @@ def download(sources, dest_dir, name, size=None, sha256=None, progress_cb=None, 
                             log(f"最近 {SLOW_WINDOW:.0f} 秒只有 {fmt_speed(bps)}，"
                                 f"{job.src.label} 测出来 {fmt_speed(job.src.bps)}，换过去接着下")
                             samples, last_check = [(time.monotonic(), job.done)], time.monotonic()
+                            switched_at = job.done
                         else:
                             log(f"最近 {SLOW_WINDOW:.0f} 秒只有 {fmt_speed(bps)}，别的线路也没更快，继续用 {job.src.label}")
     finally:
@@ -654,14 +664,13 @@ def download(sources, dest_dir, name, size=None, sha256=None, progress_cb=None, 
         hash_ok = _sha256(part, cancelled) == sha256.lower()
     elif os.path.getsize(part) != size:
         raise DownloadError("下载完的文件大小不对，已保留，请重新下载")
-    _remove(_state_path(part))
+    out = final
     if hash_ok is False:
-        broken = final + ".broken"
-        _remove(broken)
-        os.replace(part, broken)
-        return broken, False
-    os.replace(part, final)
-    return final, hash_ok
+        out = final + ".broken"
+        _remove(out)
+    os.replace(part, out)
+    _remove(_state_path(part))       # 改好名才删断点记录：文件正好被占用改不了名时，下次不用重下
+    return out, hash_ok
 
 
 # ---------------- 单连接（小文件，或者没有线路支持分段） ----------------

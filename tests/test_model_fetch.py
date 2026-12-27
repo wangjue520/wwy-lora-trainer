@@ -200,5 +200,20 @@ class Fetch(unittest.TestCase):
         self.assertFalse(scanner._vlm_complete(self.local))
 
 
+class Routes(unittest.TestCase):
+    def test_dead_system_proxy_is_not_followed(self):
+        """梯子关了、系统代理设置还留着：没有能用的代理时明确走直连"""
+        with mock.patch.object(netpick, "routes", lambda: [("直连", None)]):
+            self.assertEqual({s.proxy for s in downloader._sources("a/b", "c.bin")}, {""})
+        with mock.patch.object(netpick, "routes", lambda: [("直连", None), ("x", "http://127.0.0.1:7890")]):
+            self.assertIn("http://127.0.0.1:7890", {s.proxy for s in downloader._sources("a/b", "c.bin")})
+
+    def test_upper_case_caption_ext(self):
+        import server
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "1.txt"), "w").close()
+            self.assertEqual(len(server._fs_list({"path": d, "exts": [".TXT"]})["files"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

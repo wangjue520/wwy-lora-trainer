@@ -122,11 +122,35 @@ def _save_resume(job, cfg, files, handled, base):
         json.dump({"cfg": cfg, "files": left, "base": base + len(files) - len(left), "time": time.time()}, f, ensure_ascii=False)
 
 
-def resume_info(full=False):
+def move_resume(old, new):
+    """训练集改名 / 进回收站 / 恢复：没做完的反推跟着走，不然会把以后同名的另一套当成它，拿去反推还覆盖标签。"""
+    r = resume_info(full=True, trashed=True)
+    old, new = os.path.abspath(old), os.path.abspath(new)
+
+    def fix(v):
+        if isinstance(v, dict):
+            return {fix(k): fix(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [fix(x) for x in v]
+        if isinstance(v, str) and os.path.isabs(v):
+            p = os.path.abspath(v)
+            if os.path.normcase(p) == os.path.normcase(old) or os.path.normcase(p).startswith(os.path.normcase(old) + os.sep):
+                return new + p[len(old):]
+        return v
+    if r and fix(r) != r:
+        with open(RESUME + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(fix(r), f, ensure_ascii=False)
+        os.replace(RESUME + ".tmp", RESUME)
+
+
+def resume_info(full=False, trashed=False):
     try:
         with open(RESUME, encoding="utf-8") as f:
             r = json.load(f)
-    except (OSError, ValueError):
+        d = os.path.abspath(r["cfg"].get("dataset_dir") or "")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not trashed and os.path.basename(os.path.dirname(d)) == ".trash":     # 在回收站里：恢复以后才能接着反推
         return None
     if full:
         return r

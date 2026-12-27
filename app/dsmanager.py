@@ -29,6 +29,8 @@ STAGE = os.path.join(paths.DATA, "uploads")          # 没收齐的文件先放�
 CAPTION_EXTS = (".txt", ".caption", ".json")
 AUDIO_EXTS = (".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus")      # 视频训练集里和视频同名的音频
 ALLOWED = cu.IMAGE_EXTS + cu.VIDEO_EXTS + CAPTION_EXTS + AUDIO_EXTS
+MEDIA = cu.IMAGE_EXTS + cu.VIDEO_EXTS          # 一个主名只能有一个，标签按主名配
+PAIR_DIRS = ("_原图", "_control", "_controls", "_参考")   # 按文件名和目标图配对的素材文件夹
 CHUNK = 256 * 1024
 STALE = 6 * 3600                                      # 这么久没动静的上传当作放弃，清掉临时文件
 
@@ -74,7 +76,8 @@ def _inside(p, root):
 def _dataset(p):
     """参数里的训练集路径：只认 datasets 下面一层的文件夹。"""
     p = os.path.abspath(p or "")
-    if not _inside(p, ROOT) or os.path.dirname(os.path.realpath(p)) != os.path.realpath(ROOT) or not os.path.isdir(p):
+    if (not _inside(p, ROOT) or os.path.dirname(os.path.realpath(p)) != os.path.realpath(ROOT) or not os.path.isdir(p)
+            or os.path.basename(p).startswith((".", "_"))):       # 回收站这类内部文件夹不算训练集
         raise ValueError("只能管理训练器 datasets 文件夹里的训练集")
     return p
 
@@ -93,6 +96,11 @@ def _under(p, k):
     return (os.path.normcase(os.path.realpath(p)) + os.sep).startswith(k + os.sep)
 
 
+# 会读写训练集文件的后台作业（开始时把文件夹记在 job.dataset_dir 上）
+WORKING = {"tag": "反推标签", "rewrite": "用 AI 改写描述", "crawl": "下载图片", "edit": "造原图", "video": "处理视频",
+           "trigger_ai": "整理触发词"}
+
+
 def _in_use(d):
     """正在训练 / 排队 / 冻结的任务、正在跑的反推用着这套训练集时，不让改名和删除；正在往里传文件时也不让。
     任务里除了训练集，正则化图、原图、参考素材也可能指着这里，所以路径参数全看一遍。"""
@@ -104,10 +112,11 @@ def _in_use(d):
             for v in (t.get("params") or {}).values():
                 if isinstance(v, str) and os.path.isabs(v) and _under(v, k):
                     raise ValueError(f"任务「{t.get('name')}」正在用这套训练集，等它结束或从队列里移除再操作")
-    for j in jobs.find_running("tag"):
-        v = getattr(j, "dataset_dir", None)
-        if v and _under(v, k):
-            raise ValueError("正在给这套训练集反推标签，等它结束再操作")
+    for kind, what in WORKING.items():
+        for j in jobs.find_running(kind):
+            v = getattr(j, "dataset_dir", None)
+            if v and (_under(v, k) or _under(d, os.path.normcase(os.path.realpath(v)))):
+                raise ValueError(f"正在给这套训练集{what}，等它结束再操作")
     for sid, s in list(_sessions.items()):      # 传到一半改名 / 删除，剩下的图会把旧文件夹又建出来
         if _under(s["dir"], k):
             if time.time() - s["at"] < 60:
@@ -179,7 +188,7 @@ def create(name):
 def _move_records(old, new):
     """触发词、批量改标签的撤销记录按文件夹路径存：改名 / 进回收站 / 恢复时跟着换过去，
     不然训练集的触发词就丢了，或者以后新建的同名训练集会用上旧的记录。"""
-    for mod, fn in (("triggers", "move"), ("dataset", "move_backups")):
+    for mod, fn in (("triggers", "move"), ("dataset", "move_backups"), ("tagging", "move_resume")):
         try:
             getattr(__import__(mod), fn)(old, new)
         except Exception:
@@ -231,25 +240,28 @@ def _trash(tid):
 
 
 def restore(tid):
-    p = _trash(tid)
-    name = os.path.basename(p).split("_", 1)[1]
-    dst, k = os.path.join(ROOT, name), 1
-    while os.path.exists(dst):
-        dst = os.path.join(ROOT, f"{name}({k})")
-        k += 1
-    os.rename(p, dst)
-    _move_records(p, dst)
+    with _begin_lock:
+        p = _trash(tid)
+        name = os.path.basename(p).split("_", 1)[1]
+        dst, k = os.path.join(ROOT, name), 1
+        while os.path.exists(dst):
+            dst = os.path.join(ROOT, f"{name}({k})")
+            k += 1
+        os.rename(p, dst)
+        _move_records(p, dst)
     return dst
 
 
-def empty_trash():
-    """只删界面上列出来的那些（训练器自己移进去的），别人手动放在里面的文件夹不动。"""
+def empty_trash(ids=None):
+    """只删界面上列出来的那些（训练器自己移进去的），别人手动放在里面的文件夹不动。
+    ids：用户确认时看到的那几套。别的页面刚移进来的不能跟着删。"""
     n = 0
     if os.path.isdir(TRASH) and _inside(TRASH, ROOT):
-        for e in list(os.scandir(TRASH)):
-            if e.is_dir(follow_symlinks=False) and _TRASH_ID.match(e.name):
-                shutil.rmtree(e.path, ignore_errors=True)
-                n += not os.path.exists(e.path)
+        with _begin_lock:
+            for e in list(os.scandir(TRASH)):
+                if e.is_dir(follow_symlinks=False) and _TRASH_ID.match(e.name) and (ids is None or e.name in ids):
+                    shutil.rmtree(e.path, ignore_errors=True)
+                    n += not os.path.exists(e.path)
     return n
 
 
@@ -285,8 +297,15 @@ def upload_base(port):
     return f"https://{i}-{port}.container.x-gpu.com" if i and port else ""
 
 
-def origin_ok(origin, host):
-    """跨网址上传只认训练器自己的页面：同一台实例的网址，或者本机（启动器通道）打开的页面。"""
+def _netloc(scheme, netloc):
+    """小写、去掉默认端口：反向代理会把 Host 写成 example.com:443，浏览器的 Origin 里没有端口"""
+    s = (netloc or "").strip().lower()
+    return s[:-len(p)] if s.endswith(p := {"https": ":443", "http": ":80"}.get(scheme, ":")) else s
+
+
+def origin_ok(origin, host, forwarded=""):
+    """跨网址上传只认训练器自己的页面：同一台实例的网址，或者本机（启动器通道）打开的页面。
+    forwarded：反向代理带来的 X-Forwarded-Host（别的网站的网页没法伪造这个头）。"""
     if not origin:
         return True
     try:
@@ -295,7 +314,8 @@ def origin_ok(origin, host):
         return False
     if h.scheme not in ("http", "https") or not h.hostname:
         return False
-    if h.netloc == (host or "") or h.hostname in ("127.0.0.1", "localhost", "::1"):
+    if (_netloc(h.scheme, h.netloc) in {_netloc(h.scheme, x) for x in [host, *(forwarded or "").split(",")] if x}
+            or h.hostname in ("127.0.0.1", "localhost", "::1")):
         return True
     i = xgc_id()
     return bool(i) and re.fullmatch(re.escape(i) + r"-\d+\.container\.x-gpu\.com", h.hostname) is not None
@@ -334,12 +354,23 @@ class _Names:
     def clash(self, rel):                   # 不能直接用这个名字覆盖
         return self.key(rel) in self.taken or self.key(rel) in self.busy
 
-    def free_stem(self, stem, exts):
-        """a → a(1)：同名的图片、标签、音频一个都没有才算空着，免得新图配上别人的旧标签。"""
+    def twin(self, rel, batch):
+        """已经有 001.jpg，又传来一张 001.png：两张会共用 001.txt，也算重名。
+        batch：这一批里有哪些文件（001.jpg 也在这一批里的，是用户自己这么放的，不管）。"""
+        stem, e = os.path.splitext(rel)
+        return e.lower() in MEDIA and any(self.used(stem + x) and self.key(stem + x) not in batch for x in MEDIA if x != e.lower())
+
+    def free(self, stems, exts):
+        """→ (k)：这些名字都加上它以后，同名的图片、标签、音频一个都没有，免得新图配上别人的旧标签。
+        stems：[(前面, 后面)]，编辑训练集的原图「_原图/a_0」要和目标图「a」一起改。"""
         k = 1
-        while any(self.used(f"{stem}({k}){e}") or self.key(f"{stem}({k}){e}") in self.taken for e in set(ALLOWED) | set(exts)):
+        while any(self.used(f"{a}({k}){b}{e}") or self.key(f"{a}({k}){b}{e}") in self.taken
+                  for a, b in stems for e in set(ALLOWED) | set(exts)):
             k += 1
-        return f"{stem}({k})"
+        return f"({k})"
+
+    def free_stem(self, stem, exts):
+        return stem + self.free([(stem, "")], exts)
 
 
 def _inside_rel(d, rel):
@@ -354,7 +385,8 @@ def check(d, names):
     """哪些文件已经有同名的（上传前问用户怎么办）。"""
     d = _target(d)
     nm = _Names(d)
-    return {"exists": [n for n in names if safe_rel(n) and nm.used(safe_rel(n))]}
+    batch = {nm.key(safe_rel(n)) for n in names if safe_rel(n)}
+    return {"exists": [n for n in names if safe_rel(n) and (nm.used(safe_rel(n)) or nm.twin(safe_rel(n), batch))]}
 
 
 def begin(d, files, conflict="rename"):
@@ -369,9 +401,24 @@ def begin(d, files, conflict="rename"):
         return _begin(d, files, conflict)
 
 
+def _pair_of(stem, g, stems):
+    """编辑训练集的原图对应哪张目标图：「_原图/a」「_原图/a_0」→ (目标图的主名, 前面, 后面)；不是配对素材返回自己。"""
+    head, name = os.path.split(stem)
+    if os.path.basename(head).lower() in PAIR_DIRS:
+        top = os.path.dirname(head)
+        for base, tail in ((name, ""), *((m[1], m[2]) for m in [re.match(r"^(.*)(_\d{1,4})$", name)] if m)):
+            target = os.path.join(top, base)
+            if (g, os.path.normcase(target)) in stems:
+                return target, os.path.join(head, base), tail
+    return stem, stem, ""
+
+
 def _plan(d, files, conflict):
-    """每个文件放到哪。同一个文件夹里同名的图片、标签、音频算一组，改名就整组一起改。"""
+    """每个文件放到哪。同一个文件夹里同名的图片、标签、音频算一组，改名就整组一起改；编辑训练集的原图跟着目标图走。"""
     nm, res, groups, safe = _Names(d), [None] * len(files), {}, {}
+    rels = [safe_rel(f.get("name")) for f in files]
+    batch = {nm.key(r) for r in rels if r}
+    stems = {(f.get("g") or 0, os.path.normcase(os.path.splitext(r)[0])) for f, r in zip(files, rels) if r}
     for i, f in enumerate(files):
         rel, size = safe_rel(f.get("name")), int(f.get("size") or 0)
         if not rel or size < 0:
@@ -382,20 +429,23 @@ def _plan(d, files, conflict):
             safe[sub] = _inside_rel(d, rel)
         if not safe[sub]:
             res[i] = {"skip": "这个子文件夹是指到别处的链接"}
-        elif conflict == "skip" and nm.used(rel):
+        elif conflict == "skip" and (nm.used(rel) or nm.twin(rel, batch)):
             res[i] = {"skip": "已经有了"}
         else:
             stem, e = os.path.splitext(rel)
-            groups.setdefault((f.get("g") or 0, os.path.normcase(stem)), []).append((i, stem, e, size))
+            g = f.get("g") or 0
+            target, a, b = _pair_of(stem, g, stems)
+            groups.setdefault((g, os.path.normcase(target)), []).append((i, a, b, e, size))
     for items in groups.values():
-        exts = [e for _i, _s, e, _n in items]
-        same = len({os.path.normcase(e) for e in exts}) < len(exts)      # 一组里连扩展名都一样：散着拖的同名文件
-        rename = any(nm.clash(st + e) or (conflict != "overwrite" and nm.used(st + e)) for _i, st, e, _n in items)
-        new = nm.free_stem(items[0][1], exts) if rename else None
-        for i, st, e, size in items:
-            rel = (new or st) + e
-            if same and nm.key(rel) in nm.taken:
-                rel = nm.free_stem(new or st, exts) + e
+        exts = [e for _i, _a, _b, e, _n in items]
+        rename = any(nm.clash(a + b + e) or (conflict != "overwrite" and (nm.used(a + b + e) or nm.twin(a + b + e, batch)))
+                     for _i, a, b, e, _n in items)
+        new = nm.free(sorted({(a, b) for _i, a, b, _e, _n in items}), exts) if rename else ""
+        for i, a, b, e, size in items:
+            st = a + new + b
+            rel = st + e
+            if nm.key(rel) in nm.taken:         # 一组里连扩展名都一样：散着拖的同名文件
+                rel = nm.free_stem(st, exts) + e
             nm.taken.add(nm.key(rel))
             res[i] = {"rel": rel, "size": size}
     return res
@@ -474,7 +524,14 @@ def _finish(s, f):
     part = f"{dst}.{s['id'][:8]}.part"
     try:
         shutil.move(f["tmp"], part)     # 数据目录和训练集可能不在一个盘：先挪到旁边再改名，不会出现半张图
-        os.replace(part, dst)
+        for k in range(6):
+            try:
+                os.replace(part, dst)
+                break
+            except PermissionError:     # 要覆盖的旧图正好被缩略图 / 浏览器 / 杀毒软件打开着：等一下就好
+                if k == 5:
+                    raise
+                time.sleep(0.1 * (k + 1))
     except OSError:
         if os.path.exists(part):
             try:

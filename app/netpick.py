@@ -32,7 +32,7 @@ HF_SOURCES = [("HF 镜像 hf-mirror", "https://hf-mirror.com/{repo}/resolve/main
               ("魔搭 ModelScope", "https://www.modelscope.cn/models/{repo}/resolve/master/{file}", False),
               ("HF 官方", "https://huggingface.co/{repo}/resolve/main/{file}", True)]
 HF = [("HF 镜像 hf-mirror", "https://hf-mirror.com"), ("HF 官方", "https://huggingface.co")]   # huggingface_hub 能用的端点
-GH_PROXIES = ["https://ghfast.top/", "https://gh-proxy.com/", "https://ghproxy.net/"]
+GH_PROXIES = ["https://ghfast.top/", "https://gh-proxy.com/", "https://gh-proxy.org/", "https://ghproxy.net/"]
 PIP = [("清华", "https://pypi.tuna.tsinghua.edu.cn/simple"), ("阿里云", "https://mirrors.aliyun.com/pypi/simple"),
        ("中科大", "https://mirrors.ustc.edu.cn/pypi/simple"), ("PyPI 官方", "https://pypi.org/simple")]
 # 梯子软件常见的本机 HTTP / 混合代理端口

@@ -99,6 +99,9 @@ def _watchdog(job, min_bps=1 << 20, window=60):
         if "invalid choice: 'raw'" in line:   # 老版本 pip 没有 raw
             st["raw_ok"] = False
             return None
+        if line.startswith("Installing collected packages"):   # 解压几个 GB 要好几分钟，一直停在「下载 100%」像卡住了
+            job.set_progress(getattr(job, "progress", 0), "正在安装 PyTorch（解压几个 GB，要几分钟）")
+            return None
         m = re.match(r"Progress (\d+) of (\d+)$", line)
         if not m:
             return None
