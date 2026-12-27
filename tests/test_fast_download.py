@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -27,7 +28,8 @@ SHA = hashlib.sha256(DATA).hexdigest()
 
 
 class _Server:
-    """每条线路一个路径：/<名字>。routes[名字] = {"bps": 限速, "data": 内容, "range": 支持分段, "fail": 出错次数, "slow_after": 下了多少字节后变慢}"""
+    """每条线路一个路径：/<名字>。routes[名字] = {"bps": 限速, "data": 内容, "range": 支持分段, "fail": 出错次数, "slow_after": 下了多少字节后变慢,
+    "drop": 每条连接发这么多字节就断开}"""
 
     def __init__(self):
         self.routes = {}
@@ -79,6 +81,8 @@ class _Server:
                 pos = a
                 try:
                     while pos <= b:
+                        if r.get("drop") is not None and pos - a >= r["drop"]:
+                            return
                         n = min(32 * 1024, b - pos + 1)
                         self.wfile.write(data[pos:pos + n])
                         pos += n
@@ -120,7 +124,7 @@ class FastDownloadTest(unittest.TestCase):
         self.logs = []
         for k, v in {"PIECE": 256 * 1024, "STEAL_MIN": 128 * 1024, "PROBE_SECONDS": 0.4,
                      "PROBE_BYTES": 512 * 1024, "READ_TIMEOUT": 3, "SAVE_EVERY": 0.2,
-                     "SLOW_WINDOW": 1.5, "RECHECK_COOLDOWN": 3.0, "SLOW_FLOOR": 0}.items():
+                     "PROGRESS_MIN": 64 * 1024, "SLOW_WINDOW": 1.5, "RECHECK_COOLDOWN": 3.0, "SLOW_FLOOR": 0}.items():
             p = mock.patch.object(fdl, k, v)
             p.start()
             self.addCleanup(p.stop)
@@ -370,6 +374,70 @@ class FastDownloadTest(unittest.TestCase):
             path, ok = self.run_dl(["bad", "a"], threads=4)
         self.assertTrue(ok)
         self.assertEqual(self.read(path), DATA)
+
+    # ---- 对方提前断开（requests 会报错，urllib 只是读到头） ----
+    def dl_after_probe(self, names, broken, **new):
+        """测速时都正常，测完以后 broken 这条线路变成 new 那样。总共跑太久就取消（老版本会一直重连）"""
+        orig, end = fdl.probe, time.monotonic() + 15
+
+        def probe(*a, **kw):
+            res = orig(*a, **kw)
+            self.srv.routes[broken].update(new)
+            return res
+        real_sleep = time.sleep
+        with mock.patch.object(fdl, "probe", side_effect=probe), \
+                mock.patch.object(fdl.time, "sleep", side_effect=lambda s: real_sleep(min(s, 0.25))):
+            return self.run_dl(names, cancel_flag=lambda: time.monotonic() > end, threads=4)
+
+    @contextmanager
+    def using(self, lib):
+        """换一种客户端，从头再来一遍"""
+        self.logs.clear()
+        self.srv.hits.clear()
+        self.srv.counts.clear()
+        shutil.rmtree(self.dir, True)
+        with self.subTest(lib=lib), mock.patch.object(fdl, "requests", lib):
+            yield
+
+    def test_dead_connection_counts_as_error(self):
+        """只回响应头不给数据：试几次就停，不会一直重连；进度留着"""
+        for lib in self.libs():
+            with self.using(lib):
+                self.srv.routes = {"a": {"bps": 8 * MB}}
+                with self.assertRaises(fdl.DownloadError) as cm:
+                    self.dl_after_probe(["a"], "a", drop=0)
+                self.assertNotIsInstance(cm.exception, fdl.Cancelled)
+                self.assertIn("连续出错", str(cm.exception))
+                self.assertLess(self.srv.hits["a"], 20)
+                self.assertTrue(os.path.isfile(os.path.join(self.dir, "model.safetensors.part.json")))
+
+    def test_dead_connection_switches_source(self):
+        for lib in self.libs():
+            with self.using(lib):
+                self.srv.routes = {"a": {"bps": 16 * MB}, "backup": {"bps": MB}}
+                path, ok = self.dl_after_probe(["a", "backup"], "a", drop=0)
+                self.assertTrue(ok)
+                self.assertEqual(self.read(path), DATA)
+                self.assertIn("改用 backup", "\n".join(self.logs))
+
+    def test_frequent_cuts_with_progress_still_finish(self):
+        """每条连接下一截就断：每次都有进展，从断的地方接着下，不能当成线路坏了（测速时断也一样）"""
+        for lib in self.libs():
+            with self.using(lib):
+                self.srv.routes = {"a": {"drop": 128 * 1024}}
+                path, ok = self.run_dl(["a"], threads=4)
+                self.assertTrue(ok)
+                self.assertEqual(self.read(path), DATA)
+                self.assertNotIn("连续出错", "\n".join(self.logs))
+                self.assertLess(self.srv.counts["a"], len(DATA) + MB)      # 断开前下好的没有重下
+
+    def test_probe_drops_source_that_sends_nothing(self):
+        for lib in self.libs():
+            with self.using(lib):
+                self.srv.routes = {"a": {"drop": 0}, "b": {}}
+                usable, _size, bad = fdl.probe([self.srv.src("a"), self.srv.src("b")], len(DATA))
+                self.assertEqual([s.label for s in usable], ["b"])
+                self.assertEqual([s.label for s, _w in bad], ["a"])
 
     # ---- 一组文件 ----
     def many(self, *files, **kw):

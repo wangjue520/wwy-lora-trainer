@@ -51,6 +51,7 @@ SLOW_RATIO = 1 / 3                # 低于当前线路测速结果的三分之�
 RECHECK_COOLDOWN = 60.0           # 测过一次没找到更快的，隔这么久再测
 SWITCH_GAIN = 1.5                 # 别的线路要快这么多倍才换
 MAX_ERRORS = 5                    # 一条线路连续出错这么多次就不用了
+PROGRESS_MIN = 1024 * 1024        # 断开之前收到过这么多，说明线路能用：接着下，不算连续出错
 SAVE_EVERY = 3.0
 SMALL = 8 * 1024 * 1024           # 比这小的文件一条连接直接下，不值得测速
 OLD_TRAINER_CHUNK = 64 * 1024 * 1024   # 训练器 0.1.11 及以前的断点按这个大小的整块记
@@ -361,10 +362,15 @@ def _probe_one(src, seconds, out, stop):
                         got += len(chunk)
                         if stop() or time.monotonic() - t0 > seconds or got >= PROBE_BYTES:
                             break
+                    else:       # 对方提前断开：urllib 不报错，只是读到头了
+                        if got < min(PROBE_BYTES, total):
+                            err = "连接中断"
     except Exception as e:      # 连不上、超时、证书、代理报错……都算这条线路不能用
         err = type(getattr(e, "reason", None) or e).__name__ if isinstance(e, urllib.error.URLError) else type(e).__name__
     finally:
         client.close()
+    if total and got >= PROGRESS_MIN:      # 下了一截才断的线路照样能用（分段下载会从断的地方接着下）
+        err = ""
     end = time.monotonic()
     t_from = first if (first and got >= 512 * 1024) else t0
     out[src] = (got / max(end - t_from, 0.05) if not err else 0.0, total, err)
@@ -480,12 +486,14 @@ class _Job:
                             return
                     time.sleep(0.2)     # 别的连接还在下最后几块，等它们（出错退回来的块还要接着下）
                     continue
-                src, gen = self.src, self.gen
+                src, gen, start = self.src, self.gen, p.cur
                 try:
                     ok = self._fetch(client, p, src, gen)
                 except Exception as e:      # 一律退回重下：线程要是死在这里，它手上那块就没人下了，会一直卡住
                     ok = False
-                    if gen == self.gen and not self.stop:
+                    if p.cur - start >= PROGRESS_MIN:
+                        src.errors = 0
+                    elif gen == self.gen and not self.stop:
                         src.errors += 1
                         if src.errors >= MAX_ERRORS and not src.dead:
                             src.dead = True
@@ -522,7 +530,9 @@ class _Job:
                         self.done += len(chunk)
                     if p.cur >= p.end:
                         break
-        return p.cur >= p.end
+        if p.cur < p.end:       # 没读满就结束了。urllib 遇到断线不报错，不当成出错的话会一直重连下去
+            raise DownloadError("连接中断")
+        return True
 
     def alive(self):
         return [s for s in self.sources if not s.dead]
