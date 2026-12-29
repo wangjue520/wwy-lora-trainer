@@ -175,9 +175,15 @@ def _models_list(a):
     items = scanner.list_models(force=bool(a.get("force")))
     res = {}
     for s in spec.slots:
-        cands = [dict(x, **scanner.sidecar(x["path"])) for x in items if not x.get("error") and spec.accept(s, x)]
-        cands = [dict(x, score=spec.score(s.key, x), variant=spec.variant(s.key, x)) for x in cands]   # 分组要用 .civitai.info 的底模
-        cands.sort(key=lambda x: (-x["score"], -x["size"]))
+        cands = []
+        for item in items:
+            status = spec.selection_status(s, item)
+            if status not in ("recommended", "experimental"):
+                continue
+            x = dict(item, **scanner.sidecar(item["path"]))
+            cands.append(dict(x, score=spec.score(s.key, x), variant=spec.variant(s.key, x),
+                              experimental=status == "experimental"))
+        cands.sort(key=lambda x: (x["experimental"], -x["score"], -x["size"]))
         res[s.key] = cands
     broken = [x for x in items if x["kind"] == "broken"]
     return {"slots": res, "broken": broken, "dirs": [{"dir": d, "label": l} for d, l in scanner.model_dirs()]}
@@ -194,12 +200,17 @@ def _models_check(a):
     slot = next((s for s in spec.slots if s.key == a.get("slot")), None) if spec else None
     if info.get("error"):
         return {"ok": False, "message": info["error"], "info": info}
-    if slot and info["kind"] not in slot.kinds:
-        return {"ok": False, "message": f"这个文件不是{slot.label}（识别为：{info['kind']}）", "info": info}
-    if slot and not spec.accept(slot, dict(info, name=os.path.basename(p), path=p)):
-        if not info.get("quant"):
-            return {"ok": False, "message": f"{spec.engine_label or spec.label} 不能用这个文件当{slot.label}", "info": info}
-        return {"ok": False, "message": f"这个{slot.label}是量化版（{info.get('qtype') or '低精度'}），不能用来训练，请选 bf16 / fp16 原版", "info": info}
+    if slot:
+        import model_compat
+        item = dict(info, name=os.path.basename(p), path=p)
+        status = spec.selection_status(slot, item)
+        if status == "blocked":
+            return {"ok": False, "message": f"该文件与{slot.label}不匹配（识别为：{info['kind']}），或引擎不支持此组件。", "info": info}
+        if status in ("experimental", "manual"):
+            action, detail, _ = model_compat.assess(spec, slot, item, p)
+            if action:
+                return {"ok": True, "warning": ("开训检查会拦截此配置。" if action == "error" else "") + detail, "info": info}
+            return {"ok": True, "warning": "已允许自定义模型；该精度、版本或结构未经引擎验证，实际能否训练/出图取决于引擎。", "info": info}
     return {"ok": True, "info": info}
 
 
@@ -321,8 +332,10 @@ def _fs_list(a):
 @api("fs.open")
 def _fs_open(a):
     p = a.get("path")
-    if p and os.path.exists(p):
-        plat.open_path(p)
+    if not p or not os.path.exists(p):
+        raise ValueError("文件或文件夹不存在")
+    if not plat.open_path(p):
+        raise ValueError("系统未能打开这个路径")
     return True
 
 
@@ -865,6 +878,12 @@ def _editor_remove(a):
 
 
 # ---- 训练中测试 ----
+@api("samples.comparison_models")
+def _comparison_sample_models(a):
+    import post_preview
+    return post_preview.candidates(a.get("model_type"))
+
+
 @api("launcher.send_info")
 def _launcher_send_info(a):
     import launcher_send
@@ -894,6 +913,8 @@ def _launcher_send(a):
 @api("samples.list")
 def _samples_list(a):
     t = tasks.get(a["id"])
+    if a.get("with_outputs"):
+        return {"samples": tasks.list_samples(t), "outputs": tasks.list_outputs(t)} if t else {"samples": [], "outputs": []}
     if not t:
         return []
     return tasks.list_samples(t)
@@ -1192,6 +1213,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/trainer-health":
+            return self._send(200, {"instance": paths.INSTANCE_ID})
         if u.path == "/file":
             return self._file(urllib.parse.parse_qs(u.query).get("path", [""])[0])
         if u.path == "/ws/upload":

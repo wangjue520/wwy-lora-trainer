@@ -12,6 +12,7 @@ import tempfile
 import time
 
 import models
+import paths
 
 # 不导出：本机临时文件（数据集配置、测试提示词、日志目录在任务目录里，换台电脑就没了）、密钥
 _DROP = {"dataset_config", "sample_prompts", "logging_dir", "wandb_api_key", "huggingface_token"}
@@ -104,7 +105,7 @@ def export(draft):
     body, err = [], ""
     if spec.engine in ("sd-scripts", "musubi-tuner"):
         try:
-            with tempfile.TemporaryDirectory() as td:
+            with tempfile.TemporaryDirectory(dir=paths.RUNTIME_TMP) as td:
                 steps = spec.build_steps(task, td)
                 train = next(s for s in steps if s.get("kind") == "train")
                 kv = _args_kv(train["cmd"])

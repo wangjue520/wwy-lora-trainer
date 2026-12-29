@@ -37,8 +37,8 @@ class Krea2(ModelSpec):
     engine = "musubi-tuner"
     caption_style = "natural"
     slots = [
-        Slot("dit", "主模型（RAW）", ["krea2_dit"], allow_quant=True,
-             help="训练要用 RAW（未蒸馏）版本，Turbo 版不适合训练。bf16 原版最好；30 系显卡也可直接用 int8_convrot 版。",
+        Slot("dit", "主模型（自由选择）", ["krea2_dit"], allow_quant=True,
+             help="推荐 RAW bf16 或 int8 ConvRot；也允许选择 Turbo、微调版和其他精度，实际兼容性由引擎决定。",
              downloads=[{"label": "Krea 2 RAW bf16", "repo": CF, "file": "diffusion_models/krea2_raw_bf16.safetensors", "size_gb": 26.28},
                         {"label": "Krea 2 RAW int8 ConvRot（显存小推荐）", "repo": CF,
                          "file": "diffusion_models/krea2_raw_int8_convrot.safetensors", "size_gb": 13.49}]),
@@ -48,13 +48,15 @@ class Krea2(ModelSpec):
         Slot("vae", "VAE（Qwen-Image VAE）", ["qwen_image_vae", "wan_vae"],
              downloads=[{"label": "Qwen-Image VAE", "repo": CF, "file": "vae/qwen_image_vae.safetensors", "size_gb": 0.25}]),
         Slot("turbo", "Turbo 模型（测试出图用，可选）", ["krea2_dit"], required=False,
-             help="训练中测试用 Turbo 出图：8 步、不用 CFG，又快又准。不填就用 RAW 出图（28 步，较慢）。",
+             help="训练中测试用 Turbo 出图（8 步、无 CFG）；允许自选精度，未验证格式可能无法加载。不填则用训练主模型出图。",
              downloads=[{"label": "Krea 2 Turbo bf16", "repo": CF, "file": "diffusion_models/krea2_turbo_bf16.safetensors", "size_gb": 26.28}]),
     ]
     sample_defaults = {"prompt": "a photo of a young woman standing on a city street at dusk, natural light",
                        "negative": "low quality, worst quality, blurry, distorted, deformed, bad anatomy, watermark, text",
                        "width": 1024, "height": 1024, "steps": 28, "cfg": 5.5, "seed": 42}
     turbo_sample_defaults = {"steps": 8, "cfg": 1}
+    # 测试出图每条提示词可以另选底模：第 1 条固定训练底模，其余条可选 Turbo（出图时临时换权重，训练不受影响）
+    sample_model_choices = [{"value": "turbo", "label": "Turbo 加速模型", "tag": "Turbo", "slot": "turbo", "steps": 8, "cfg": 1}]
 
     def accept(self, slot, item):
         if item["kind"] not in slot.kinds:
@@ -284,9 +286,18 @@ class Krea2(ModelSpec):
 
         notes = []
         a += self._sample_args(task, task_dir, m, swap, quant, notes)
+        env = {"LORA_TE_OFFLOAD": "1"} if p.get("te_cpu") else {}
+        from triggers import get as get_trigger
+        trigger_info = get_trigger(p.get("dataset_dir")) or {}
+        trigger = (trigger_info.get("main") or "").strip()
+        prompt = (trigger_info.get("prompt") or "").strip()
+        if trigger and prompt:
+            # 使用引擎原生参数，让每轮和最终权重都能在插件的「通用」视图显示提示词。
+            a += ["--metadata_description", prompt]
+            env["LORA_WWY_TRIGGER_PHRASE"] = trigger
         a += split_args(p.get("extra_args") or "")
         steps.append({"name": "训练", "kind": "train", "cmd": a, "cwd": paths.MUSUBI, "notes": notes,
-                      "info": {"quant": quant}, "env": {"LORA_TE_OFFLOAD": "1"} if p.get("te_cpu") else {}})
+                      "info": {"quant": quant}, "env": env})
         if p.get("export_comfy"):
             name = p.get("output_name") or "lora"
             # 不用 musubi 的 convert_lora.py：它靠下划线猜层级，名字带下划线的层会转错（Krea 2 丢 32 层、Klein 丢 20 层），这里按主模型真实层名对照
@@ -304,8 +315,9 @@ class Krea2(ModelSpec):
         # 结果 CFG 被悄悄关掉，RAW 模型出的测试图发糊、像没练好（WebUI 里空反向提示词照样开 CFG）。
         # JSON 里反向提示词写成 ""，和 WebUI 的行为一致。
         f = os.path.join(task_dir, "sample_prompts.json")
+        all_turbo = bool(smp.get("use_turbo"))   # 「加速出图」开着：整批都用 Turbo 出
         items = []
-        for pr in prompts:
+        for i, pr in enumerate(prompts):
             d = {"prompt": (pr.get("prompt") or "").replace("\n", " ").strip()}
             for k, key, conv in (("width", "width", int), ("height", "height", int), ("steps", "sample_steps", int),
                                  ("cfg", "cfg_scale", float), ("seed", "seed", int)):
@@ -313,6 +325,8 @@ class Krea2(ModelSpec):
                     d[key] = conv(pr[k])
             if float(pr.get("cfg") or 5.5) > 1.0:
                 d["negative_prompt"] = (pr.get("negative") or "").replace("\n", " ").strip()
+            # 这一条用哪个底模：第 1 条固定训练底模；其余条在行里选了 Turbo（model == "turbo"）的标出来，引擎逐条换权重
+            d["turbo"] = bool(all_turbo or (i > 0 and pr.get("model") == "turbo" and not pr.get("sample_dit")))
             items.append(d)
         return write_atomic(f, json.dumps(items, ensure_ascii=False, indent=1))
 
@@ -322,13 +336,24 @@ class Krea2(ModelSpec):
             return []
         smp = task.get("sample") or {}
         a = ["--sample_prompts", f, "--text_encoder", m.get("te", "")]
-        if smp.get("use_turbo") and m.get("turbo"):
-            if swap > 0:
-                notes.append("开了块交换，Turbo 测试出图和块交换不能同时用，本次改用 RAW 出图。")
+        rows = [x for x in smp.get("prompts") or [] if (x.get("prompt") or "").strip()]
+        want_global = bool(smp.get("use_turbo"))
+        # 第 1 条固定训练底模；其余条在提示词行里选了 Turbo 的（model == "turbo"）单独用 Turbo 出
+        want_rows = [i + 1 for i, x in enumerate(rows) if i > 0 and x.get("model") == "turbo" and not x.get("sample_dit")]
+        if want_global or want_rows:
+            turbo = m.get("turbo")
+            why = ""
+            if not turbo:
+                why = "没有选 Turbo 模型（模型设置里选一个）"
+            elif swap > 0:
+                why = "开了块交换，Turbo 出图和块交换不能同时用"
             elif quant == "convrot":
-                notes.append("int8 ConvRot 量化暂不支持 Turbo 测试出图，本次改用 RAW 出图。")
+                why = "int8 ConvRot 量化暂不支持 Turbo 出图"
+            if why:
+                who = "本次测试出图全部用训练底模" if want_global else "、".join(f"第 {n} 条" for n in want_rows) + "仍用训练底模出图"
+                notes.append(f"要了 Turbo：{why}；{who}。")
             else:
-                a += ["--turbo_dit", m["turbo"]]
+                a += ["--turbo_dit", turbo]
                 if (task.get("params") or {}).get("turbo_cache"):
                     a.append("--turbo_dit_cache")
         a += self.sample_interval_args(task)

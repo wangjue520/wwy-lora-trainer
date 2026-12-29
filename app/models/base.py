@@ -12,6 +12,8 @@
 import math
 import os
 import re
+import time
+from uuid import uuid4
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg")
@@ -38,10 +40,21 @@ def F(key, label, type="text", default=None, section="adv", group="", **kw):
 
 def write_atomic(path, text):
     """先写临时文件再替换：训练中途改测试提示词时，训练进程随时可能在读这个文件，不能让它读到写了一半的内容。"""
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    tmp = os.fspath(path) + f".{uuid4().hex}.tmp"
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            f.write(text)
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 5:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     return path
 
 
@@ -75,6 +88,10 @@ class ModelSpec:
     caption_style = "tags"  # tags / natural / mixed —— 反推页的默认推荐
     slots = []
     sample_defaults = {}
+    # 「测试出图」每条提示词可以另选的底模（第 1 条固定训练底模）。默认空 = 界面不显示这一列选择框。
+    # 每项：{"value": 存进提示词的 model 值, "label": 界面文字, "tag": 表格里用的短名, "slot": 取「模型设置」里哪个槽位的文件,
+    #        "steps"/"cfg": 切到它时这一条自动填的出图参数（可选）}。各底模在自己的 ModelSpec 里声明，界面和后端按它通用处理。
+    sample_model_choices = []
     resume = False          # 支持冻结 / 续训（训练引擎能从保存的训练状态或某一轮的 LoRA 接着练）
     family = ""             # 同一个底模的不同训练引擎填同一个值：界面上合成一张卡片，卡片下面切换引擎
     engine_label = ""       # 切换引擎时显示的名字
@@ -96,6 +113,20 @@ class ModelSpec:
     def accept(self, slot, item):
         """这个文件能不能放进这个槽位（自选项只保留能用的文件）。默认：不接受量化模型。"""
         return item["kind"] in slot.kinds and (slot.allow_quant or not item.get("quant"))
+
+    def selection_status(self, slot, item):
+        """底模自由选择：原有 accept 只用于推荐；其他精度和版本交给引擎尝试。"""
+        if item.get("error") or item.get("kind") == "broken":
+            return "blocked"
+        if self.accept(slot, item):
+            return "recommended"
+        if item.get("kind") in slot.kinds:
+            return "experimental"
+        # 结构还没录入识别器的主模型可以手选。能明确认出选错组件时给出错误。
+        if slot.key in ("dit", "dit_ref", "sample_dit", "turbo") and "lora" not in slot.kinds:
+            if item.get("kind") == "unknown":
+                return "manual"
+        return "blocked"
 
     def score(self, slot_key, item):
         """候选文件打分，越高越优先。子类按「优先 base 模型」等规则覆盖。"""
@@ -214,6 +245,7 @@ class ModelSpec:
         return {"id": self.id, "label": self.label, "subtitle": self.subtitle, "engine": self.engine,
                 "caption_style": self.caption_style, "slots": [s.to_dict() for s in self.slots],
                 "params": params, "presets": self.vram_presets(), "sample_defaults": self.sample_defaults,
+                "sample_model_choices": self.sample_model_choices,
                 "adv_order": ADV_ORDER, "resume": self.resume, "variant_groups": self.variant_groups,
                 "family": self.family or self.id, "engine_label": self.engine_label or self.engine, "engine_note": self.engine_note,
                 "switch_label": self.switch_label, "media": self.media, "control": self.control,

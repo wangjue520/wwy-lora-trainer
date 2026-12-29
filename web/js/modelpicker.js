@@ -18,10 +18,10 @@
     const btn = box.querySelector('.mp-btn'), cur = box.querySelector('.mp-cur'), thumb = box.querySelector('.mp-thumb');
     const qi = box.querySelector('.mp-q'), list = box.querySelector('.mp-list');
 
-    const meta = x => [App.fmtSize(x.size), x.base_model, x.quant ? (x.qtype ? x.qtype + ' 量化' : '量化') : '', x.source.split(' · ')[0] + (x.folder ? ' / ' + x.folder : '')].filter(Boolean).join(' · ');
+    const meta = x => [App.fmtSize(x.size), x.base_model, x.quant ? (x.qtype ? x.qtype + ' 量化' : '量化') : '', x.experimental ? '自定义 · 未验证' : '', x.source.split(' · ')[0] + (x.folder ? ' / ' + x.folder : '')].filter(Boolean).join(' · ');
     function renderBtn() {
       const it = items.find(x => x.path === value);
-      cur.innerHTML = it ? `<b>${esc(label(it))}</b>${it.civitai_name ? ` <span class="muted">${esc(it.name)}</span>` : ''}${it === items[0] ? ' <span class="badge ok">★推荐</span>' : ''}<br><span class="muted">${esc(meta(it))}</span>`
+      cur.innerHTML = it ? `<b>${esc(label(it))}</b>${it.civitai_name ? ` <span class="muted">${esc(it.name)}</span>` : ''}${it === items.find(x => !x.experimental) ? ' <span class="badge ok">★推荐</span>' : ''}<br><span class="muted">${esc(meta(it))}</span>`
         : value ? `<b>自选：</b>${esc(value)}` : `<span class="muted">${opt.allowNone ? '（不使用）' : items.length ? '请选择' : '没有找到匹配的文件'}</span>`;
       thumb.hidden = !(it && it.preview);
       if (it && it.preview) thumb.src = '/thumb?path=' + encodeURIComponent(it.preview);
@@ -51,7 +51,7 @@
           const i = flat.push(x) - 1;
           html += `<div class="mp-row ${x.path === value ? 'on' : ''}" data-i="${i}">
             ${x.preview ? `<img loading="lazy" src="/thumb?path=${encodeURIComponent(x.preview)}">` : '<i class="mp-noimg">无预览</i>'}
-            <div><div class="mp-name">${esc(label(x))}${x === items[0] ? ' <span class="badge ok">★推荐</span>' : ''}</div>
+            <div><div class="mp-name">${esc(label(x))}${x === items.find(it => !it.experimental) ? ' <span class="badge ok">★推荐</span>' : ''}</div>
             <div class="muted">${x.civitai_name ? esc(x.name) + ' · ' : ''}${esc(meta(x))}</div></div></div>`;
         });
       });

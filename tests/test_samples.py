@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """训练中测试图：间隔比训练还长时改成最后出一组；练完没有图时说得出原因。"""
+import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -13,12 +15,44 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import models  # noqa: E402
 import paths  # noqa: E402
 import tasks  # noqa: E402
+import post_preview  # noqa: E402
+import lora_tags  # noqa: E402
+import safetensors_meta  # noqa: E402
 
 
 class Tmp(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+
+
+class OutputTags(Tmp):
+    def test_only_selected_words_are_exported_and_tensor_bytes_stay_the_same(self):
+        path = os.path.join(self.tmp, "model.safetensors")
+        raw = json.dumps({
+            "__metadata__": {"ss_tag_frequency": json.dumps({"set": {"qi": 20, "white_hair": 20, "sweater": 1}}),
+                             "ss_network_dim": "32"},
+            "test": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]},
+        }).encode()
+        with open(path, "wb") as f:
+            f.write(struct.pack("<Q", len(raw)) + raw + b"data")
+        mtime = os.stat(path).st_mtime_ns
+        info = {"main": "Qi", "prompt": "Qi, white hair"}
+        self.assertTrue(lora_tags.apply_to_file(path, info))
+        self.assertFalse(lora_tags.apply_to_file(path, info))
+        header, error = safetensors_meta.read_header(path)
+        self.assertIsNone(error)
+        metadata = header["__metadata__"]
+        self.assertEqual(metadata["modelspec.description"], "Qi, white hair")
+        self.assertEqual(metadata["modelspec.trigger_phrase"], "Qi")
+        self.assertEqual(json.loads(metadata["ss_tag_frequency"]), {"set": {"Qi": 20, "white hair": 20}})
+        self.assertEqual(json.loads(metadata["wwy_tag_groups"])[0]["tags"], ["white hair"])
+        self.assertEqual(metadata["ss_network_dim"], "32")
+        self.assertEqual(os.stat(path).st_mtime_ns, mtime)
+        with open(path, "rb") as f:
+            size, = struct.unpack("<Q", f.read(8))
+            f.seek(8 + size)
+            self.assertEqual(f.read(), b"data")
 
 
 class Interval(Tmp):
@@ -129,6 +163,74 @@ class Why(Tmp):
         self.assertIn("是空的", self.why())
         self.t["status"] = "running"
         self.assertEqual(self.why(), "")
+
+
+class LiveComparison(Tmp):
+    def test_enable_and_clear_second_row_after_training_starts(self):
+        t = {"id": "t", "model_type": "krea2", "status": "running", "comparison_live": True,
+             "sample": {"enabled": True, "prompts": [{"prompt": "original"}]}}
+        prompts = [{"prompt": "first"}, {"prompt": "different", "sample_dit": "turbo.safetensors"}]
+        config = {"dit": "turbo.safetensors"}
+        with mock.patch.object(tasks, "_find", return_value=t), mock.patch.object(tasks, "_save"), \
+             mock.patch.object(tasks, "task_dir", return_value=self.tmp), \
+             mock.patch.object(post_preview, "make_config", side_effect=[config, {}]):
+            with open(os.path.join(self.tmp, "commands.txt"), "w", encoding="utf-8") as f:
+                f.write("train --sample_prompts sample_prompts.json")
+            post_preview.save_config(self.tmp, {})
+            tasks.update_sample("t", prompts)
+            with open(post_preview.config_path(self.tmp), encoding="utf-8") as f:
+                self.assertEqual(json.load(f), config)
+            with open(os.path.join(self.tmp, "sample_prompts.json"), encoding="utf-8") as f:
+                self.assertEqual([row["prompt"] for row in json.load(f)], ["first", "different"])
+            tasks.update_sample("t", prompts[:1])
+            with open(post_preview.config_path(self.tmp), encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {})
+
+    def test_ordinary_preview_prepares_live_comparison(self):
+        task = {"model_type": "krea2", "sample": {"enabled": True}}
+        self.assertTrue(post_preview.live_ready(task, [{"prompt": "first"}]))
+        self.assertFalse(post_preview.live_ready(task, [{"prompt": " "}]))
+        task["sample"]["use_turbo"] = True
+        self.assertFalse(post_preview.live_ready(task, [{"prompt": "first"}]))
+
+
+class TurboRow(Tmp):
+    """测试出图每条提示词可以另选底模：第 1 条固定训练底模，第 2 条起 model == "turbo" 的走 Turbo。"""
+
+    def run_rows(self, prompts, use_turbo=False, swap=0, quant="fp8", turbo="turbo.safetensors"):
+        d = os.path.join(self.tmp, "task")
+        os.makedirs(d, exist_ok=True)
+        t = {"params": {"steps_mode": "epochs", "epochs": 2, "save_every_n_epochs": 1},
+             "sample": {"enabled": True, "prompts": prompts, "use_turbo": use_turbo}}
+        notes = []
+        a = models.get("krea2")._sample_args(t, d, {"te": "te", "turbo": turbo}, swap, quant, notes)
+        with open(os.path.join(d, "sample_prompts.json"), encoding="utf-8") as f:
+            js = json.load(f)
+        return ("--turbo_dit" in a), [x["turbo"] for x in js], notes
+
+    def prompts(self):
+        return [{"prompt": "p1", "steps": 28, "cfg": 4},
+                {"prompt": "p2", "steps": 8, "cfg": 1, "model": "turbo"}]
+
+    def test_row2_turbo(self):
+        self.assertEqual(self.run_rows(self.prompts()), (True, [False, True], []))
+
+    def test_row1_fixed_to_train_model(self):
+        ps = [dict(self.prompts()[0], model="turbo"), self.prompts()[1]]
+        self.assertEqual(self.run_rows(ps), (True, [False, True], []))
+
+    def test_global_turbo_marks_all_rows(self):
+        self.assertEqual(self.run_rows(self.prompts(), use_turbo=True), (True, [True, True], []))
+
+    def test_plain_raw_rows(self):
+        ps = [self.prompts()[0], dict(self.prompts()[1], model="")]
+        self.assertEqual(self.run_rows(ps), (False, [False, False], []))
+
+    def test_blocked_configs_fall_back_to_train_model(self):
+        for kw in ({"swap": 12}, {"quant": "convrot"}, {"turbo": ""}):
+            on, flags, notes = self.run_rows(self.prompts(), **kw)
+            self.assertFalse(on, kw)
+            self.assertTrue(notes and "第 2 条" in notes[0], kw)
 
 
 if __name__ == "__main__":

@@ -66,7 +66,8 @@ def _save():
 def load():
     global _tasks
     try:
-        _tasks = json.load(open(QUEUE_FILE, encoding="utf-8"))
+        with open(QUEUE_FILE, encoding="utf-8") as fh:
+            _tasks = json.load(fh)
     except Exception:
         _tasks = []
     for t in _tasks:
@@ -311,17 +312,51 @@ def update_task(tid, patch):
 def update_sample(tid, prompts):
     """训练中途改测试提示词：重写任务目录里的提示词文件，训练进程下一次出测试图时读到
     （新写的提示词由 app/vendor/sitecustomize.py 临时加载文本编码器编码）。"""
+    import post_preview
     with _lock:
         t = _find(tid)
         if not t:
             raise ValueError("找不到这个任务")
         if not [x for x in prompts if (x.get("prompt") or "").strip()]:
             raise ValueError("至少要有一条提示词")
-        t["sample"] = dict(t.get("sample") or {}, prompts=copy.deepcopy(prompts))
-        if t["status"] in ("running", "checking"):
+        prior = t.get("sample") or {}
+        config = post_preview.make_config(t, prompts)
+        active = t["status"] in ("running", "checking")
+        built = t["status"] == "running" or t.get("sample_runtime_ready", False)
+        if active and built:
+            if config and not t.get("comparison_live"):
+                raise ValueError("这个任务未启用按条对照。请在重新开始前启用训练中测试、填好第 1 条提示词；整组加速模式下请先选第 2 条对照底模。")
+            if config and t["status"] == "running":
+                try:
+                    with open(os.path.join(task_dir(t), "commands.txt"), encoding="utf-8", errors="replace") as fh:
+                        has_sampling = "--sample_prompts" in fh.read()
+                except OSError:
+                    has_sampling = False
+                if not has_sampling:
+                    raise ValueError("这个任务开训时没有测试提示词，请在下次开训前设置")
+            # 「每条提示词另选底模（Turbo）」是开训时由启动参数（--turbo_dit）定的，训练中改不了：
+            # 开跑时没带 Turbo 权重，中途把某条设成 Turbo 不会生效，直接告诉用户要新排任务。
+            rows = [x for x in prompts if (x.get("prompt") or "").strip()]
+            wants = [i + 1 for i, x in enumerate(rows) if i > 0 and x.get("model") == "turbo" and not (i == 1 and config)]
+            if wants and not (t.get("sample") or {}).get("use_turbo"):
+                try:
+                    with open(os.path.join(task_dir(t), "commands.txt"), encoding="utf-8", errors="replace") as fh:
+                        cmd_txt = fh.read()
+                except OSError:
+                    cmd_txt = ""
+                if "-turbo_dit" not in cmd_txt:
+                    raise ValueError("这个任务开训时没有带 Turbo 模型，训练中不能把第 " + "、".join(map(str, wants)) +
+                                     " 条改成 Turbo 出图；要按条选 Turbo，请改好后重新加入队列（新任务生效）。")
+        sample = dict(prior, prompts=copy.deepcopy(prompts))
+        if config:
+            sample["use_turbo"] = False
+        if active and built:
             spec = models.get(t["model_type"])
             if spec:
-                spec.write_sample_prompts(t, task_dir(t))
+                spec.write_sample_prompts(dict(t, sample=sample), task_dir(t))
+            if t.get("comparison_live"):
+                post_preview.save_config(task_dir(t), config)
+        t["sample"] = sample
         _save()
         return t
 
@@ -602,8 +637,15 @@ def _run_task(t):
         if note:
             _save()
     spec = models.get(t["model_type"])
-    td = task_dir(t)
-    logf = open(log_path(t), "a", encoding="utf-8")
+    prepared = None
+    try:
+        td = task_dir(t)
+        logf = open(os.path.join(td, "train.log"), "a", encoding="utf-8")
+    except OSError as exc:
+        issue = {"level": "error", "code": "task_dir", "title": "无法写入任务日志",
+                 "reason": f"请检查 {paths.TASKS} 的写入权限。{exc}", "fixes": []}
+        _set(t, status="blocked", issues=[issue], message=issue["title"])
+        return
 
     def log(s):
         logf.write(s.rstrip("\n") + "\n")
@@ -613,28 +655,85 @@ def _run_task(t):
         log(f"[提示] {note}")
     try:
         log(f"===== {time.strftime('%Y-%m-%d %H:%M:%S')} 开始任务：{t['name']}（{spec.label if spec else t['model_type']}）=====")
+        import triggers
+        trigger_info = triggers.get((t.get("params") or {}).get("dataset_dir")) or {}
         # ---- 体检 ----
-        if settings.load().get("auto_check_before_train", True) and not t.get("skip_check"):
-            _set(t, status="checking", message="训练前检查…")
-            issues = diagnose.preflight(t)
-            ignored = set(t.get("ignored_issues") or [])
-            issues = [i for i in issues if i["code"] not in ignored]
-            # 只有致命问题（训练集 / 模型 / 环境 / 硬盘等，练不起来的）才拦下；提醒类（显存被占、标法对不上…）写进日志照常开训
-            blocking = [i for i in issues if i["level"] == "error"]
-            for i in issues:
-                log(f"[检查] {i['title']}：{i['reason']}" + ("" if i in blocking else "（只是提醒，不影响开训）"))
-            if blocking:
-                _set(t, status="blocked", issues=blocking, message=blocking[0]["title"] + "，需要你确认处理方式")
-                return
+        _set(t, status="checking", message="训练前检查…", comparison_live=False, sample_runtime_ready=False, comparison_error="")
+        model_result = diagnose.model_checks(t, spec) if spec else ([], {})
+        model_issues, conversions = model_result
+        issues = (diagnose.preflight(t, model_result)
+                  if not spec or not paths.env_python()
+                  or (settings.load().get("auto_check_before_train", True) and not t.get("skip_check"))
+                  else model_issues)
+        ignored = set(t.get("ignored_issues") or [])
+        mandatory_codes = {i["code"] for i in model_issues if i["level"] == "error"}
+        issues = [i for i in issues if i["code"] in mandatory_codes or i["code"] not in ignored]
+        blocking = [i for i in issues if i["level"] == "error"]
+        for issue in issues:
+            log(f"[检查] {issue['title']}：{issue['reason']}")
+        if blocking:
+            _set(t, status="blocked", issues=blocking, message=blocking[0]["title"] + "，需要你确认处理方式")
+            return
         if not _ensure_attn(t, spec, log):
             return
         os.makedirs(t["output_dir"], exist_ok=True)
         gpus = t.get("gpus") or settings.gpu_list()
-        tb = dict(t, params=dict(t["params"], _num_gpus=len(gpus)))
-        steps = spec.build_steps(tb, td)
+        tb = dict(t, params=dict(t["params"], _num_gpus=len(gpus)), models=dict(t.get("models") or {}))
+        worker = os.path.join(paths.APP, "workers", "prepare_model.py")
+        if conversions:
+            needed = sum(size for _, size in conversions.values())
+            if shutil.disk_usage(td).free < needed + 512 * 1024 ** 2:
+                raise ParamError(f"训练任务所在磁盘需要约 {needed / 1e9:.2f} GB 临时空间来还原 FP8，请清理空间或选用兼容权重。")
+            prepared = os.path.join(td, "fp8-" + uuid.uuid4().hex)
+            for slot, (source, _) in conversions.items():
+                folder = os.path.join(prepared, slot)
+                os.makedirs(folder)
+                target = os.path.join(folder, os.path.basename(source))
+                label = f"还原 FP8 权重 · {os.path.basename(source)}"
+                _set(t, message=label)
+                rc, tail = _run_step(t, {"name": label, "kind": "compat", "cwd": paths.APP,
+                                       "cmd": [worker, "convert", source, target]}, log)
+                if _state["stop_req"]:
+                    _set(t, status="stopped", finished=time.time(), message="已手动停止")
+                    return
+                if _state["freeze_req"] and _freeze_done(t, td, None, 0, "", log):
+                    return
+                if rc:
+                    raise ParamError(tail.strip().splitlines()[-1] if tail.strip() else f"{label}失败")
+                tb["models"][slot] = target
+        import post_preview
+        with _lock:
+            sample = t.get("sample") or {}
+            tb["sample"] = sample
+            comparison_file = None
+            if sample.get("enabled") and t["model_type"] in post_preview.KINDS:
+                prompts = sample.get("prompts") or []
+                try:
+                    config = post_preview.make_config(t, prompts)
+                except ValueError as exc:
+                    raise ParamError(str(exc)) from exc
+                if config or post_preview.live_ready(t, prompts):
+                    comparison_file = post_preview.save_config(td, config)
+                if config:
+                    if sample.get("use_turbo"):
+                        t["sample"] = tb["sample"] = dict(sample, use_turbo=False)
+                    tb["models"]["sample_dit"] = ""
+            steps = spec.build_steps(tb, td)
+            _set(t, comparison_live=bool(comparison_file), sample_runtime_ready=True)
+        if comparison_file:
+            for step in steps:
+                if step["kind"] == "train":
+                    step["env"] = dict(step.get("env") or {}, LORA_SAMPLE_COMPARISON=comparison_file)
         prep = prep_step(t["params"])
         if prep:
             steps.insert(0, prep)
+        train_step = next((step for step in steps if step["kind"] == "train"), None)
+        if train_step:
+            fp8 = any("fp8" in arg for arg in train_step["cmd"] if arg.startswith("--"))
+            fp8 = fp8 or bool((train_step.get("env") or {}).get("LORA_DS_FP8"))
+            steps.insert(0, {"name": "验证显卡与训练精度", "kind": "probe", "cwd": paths.APP,
+                             "python": train_step.get("python"), "cmd": [worker, "probe",
+                             t["params"].get("mixed_precision") or "bf16", str(int(fp8))]})
         if len(gpus) > 1:
             log(f"[提示] 多卡训练：使用显卡 {', '.join(gpus)}，共 {len(gpus)} 个进程；每张卡各跑「单批数量」张图。")
         with open(os.path.join(td, "commands.txt"), "w", encoding="utf-8") as f:
@@ -703,13 +802,30 @@ def _run_task(t):
                 log("[提示] 图片预处理没有完成，跳过，继续训练")
                 continue
             if rc != 0:
+                if s["kind"] == "probe":
+                    raise ParamError(tail.strip().splitlines()[-1] if tail.strip() else "显卡或训练精度检查失败")
                 d = diagnose.diagnose(tail, t)
                 if froze:   # 冻结时训练进程没存下进度就报错退出了（上次冻结 / 每轮保存的进度还在，能接着练）
                     d = dict(d, title="冻结失败：" + d["title"])
                 log(f"===== 失败：{d['title']} =====")
                 _set(t, status="failed", finished=time.time(), error=d, message=d["title"])
                 return
-        _set(t, status="done", finished=time.time(), message="训练完成", outputs=list_outputs(t), resume=None)
+        outputs = list_outputs(t)
+        tag_failures = 0
+        if trigger_info.get("main") and trigger_info.get("prompt"):
+            from lora_tags import apply_to_file
+            count = 0
+            for output in outputs:
+                try:
+                    count += apply_to_file(output["path"], trigger_info)
+                    output["size"] = os.path.getsize(output["path"])
+                except (OSError, ValueError) as exc:
+                    tag_failures += 1
+                    log(f"[提示] {output['name']} 的推荐标签写入失败：{exc}")
+            if count:
+                log(f"[标签] 已把「用 LoRA 时写」的选中词写入 {count} 个权重文件")
+        message = "训练完成" if not tag_failures else f"训练完成，{tag_failures} 个文件的推荐标签写入失败"
+        _set(t, status="done", finished=time.time(), message=message, outputs=outputs, resume=None)
         for x in ("", ".saving", ".old"):
             shutil.rmtree(os.path.join(td, PAUSE_STATE + x), ignore_errors=True)
         log(f"===== {time.strftime('%H:%M:%S')} 训练完成 =====")
@@ -722,6 +838,11 @@ def _run_task(t):
         _set(t, status="failed", finished=time.time(), message=str(e),
              error={"code": "internal", "title": "训练器内部错误", "reason": str(e), "detail": traceback.format_exc(), "fixes": []})
     finally:
+        if prepared:
+            try:
+                shutil.rmtree(prepared)
+            except OSError as exc:
+                log(f"[提示] 无法清理本次的临时 BF16 权重：{prepared}（{exc}）")
         logf.close()
 
 
@@ -803,7 +924,7 @@ def _run_step(t, s, log):
     else:
         # 单卡训练、缓存、导出：只用第一张卡
         cmd = [py] + s["cmd"]
-        env = settings.child_env({"CUDA_VISIBLE_DEVICES": gpus[0]})
+        env = settings.child_env({"CUDA_VISIBLE_DEVICES": ",".join(gpus) if s["kind"] == "probe" else gpus[0]})
     env.update(s.get("env") or {})   # 步骤自带的环境变量（例如 Krea 2 文本编码器分层卸载 LORA_TE_OFFLOAD）
     if s["kind"] == "train":   # 自适应优化器（Automagic / EmoSens）把每步实际学习率写到这里，训练页画图用
         env["LORA_ACTUAL_LR_FILE"] = os.path.join(task_dir(t), "actual_lr.tsv")
@@ -833,6 +954,10 @@ def _run_step(t, s, log):
 
     def handle(line):
         nonlocal last_prog_log
+        if line.startswith("[lora] 第 2 条对照图失败，训练继续："):
+            _set(t, comparison_error=line.split("：", 1)[-1])
+        elif line.startswith("[lora] 第 2 条对照图已保存") and t.get("comparison_error"):
+            _set(t, comparison_error="")
         # MOSS 专用引擎每轮的预览图存在任务目录里：出一张就复制到输出目录的 sample/，「训练中测试」页马上能看到
         if s.get("preview_name") and line.startswith("Saved preview "):
             src = line[len("Saved preview "):].strip()

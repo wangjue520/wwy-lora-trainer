@@ -4,11 +4,13 @@ import base64
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 import captionutil as cu
 import jobs
@@ -54,7 +56,7 @@ def start(cfg, files=None, base=0):
     title = {"video": "视频" + title.replace("反推", "") + "反推", "pair": "编辑配对 · " + title}.get(target, title)
     title += f" · {base + len(files)} {'个' if target == 'video' else ('对' if target == 'pair' else '张')}" + ("（继续）" if base else "")
     fn = _run_api if cfg["mode"] == "api" else _run_local
-    handled = set()   # 已经处理过的图（写好 / 跳过 / 失败都算）
+    handled = set()   # 已结束处理的图，权限失败的图留给「继续反推」
     job = jobs.start("tag", title, fn, cfg, files, handled, base, on_done=lambda j: _save_resume(j, cfg, files, handled, base))
     job.dataset_dir = d
     return job
@@ -176,13 +178,13 @@ def _prefetch(job, conf):
     if mode in ("wd14", "hybrid"):
         w = conf.get("wd14") or {}
         repo = cu.WD14_MODELS.get(w.get("model"), {}).get("repo") or w.get("model")
-        ln = cu.launcher_wd14_name(repo)
-        name = ln or (repo or "").split("/")[-1]
-        lm = conf.get("launcher_models") or {}
-        if repo and not (lm.get(name) and os.path.isfile(os.path.join(lm[name], "model.onnx"))):
-            local = os.path.join(conf["launcher_dir"], ln) if conf.get("launcher_dir") and ln \
-                else os.path.join(conf["models_dir"], repo.replace("/", "__"))
-            need.append((repo, local, ["model.onnx", "selected_tags.csv"]))
+        if repo:
+            try:
+                downloader.fetch_wd14(job, repo, conf["models_dir"], conf.get("launcher_models"), conf.get("launcher_dir"))
+            except Exception as e:
+                if job.stop_flag:
+                    raise
+                job.write(f"⚠ 预先下载 {repo} 没成功（{e}），交给反推进程再试")
     if mode in ("vlm", "hybrid") and conf.get("mode") != "fixed":
         v = conf.get("vlm") or {}
         repo = v.get("repo") or cu.VLM_MODELS.get(v.get("model") or "toriigate", {}).get("repo")
@@ -227,6 +229,7 @@ def _run_local(job, cfg, files, handled, base):
     with open(cf, "w", encoding="utf-8") as f:
         json.dump(conf, f, ensure_ascii=False)
     results = []
+    permission_errors = []
 
     def parse(line):
         if not line.startswith("@@"):
@@ -236,7 +239,10 @@ def _run_local(job, cfg, files, handled, base):
         except Exception:
             return True
         if "n" in d and "i" in d:
-            handled.add(d["file"])
+            if d.get("permission_denied"):
+                permission_errors.append(d["error"])
+            else:
+                handled.add(d["file"])
             eta = d.get("eta")
             i, n = base + d["i"], base + d["n"]
             job.set_progress(i / max(1, n), f"{i} / {n}" + (f" · 剩余约 {int(eta // 60)} 分 {int(eta % 60)} 秒" if eta else ""))
@@ -265,6 +271,9 @@ def _run_local(job, cfg, files, handled, base):
         import diagnose
         d = diagnose.diagnose(tail, {})
         raise RuntimeError(f"{d['title']}：{d['reason']}")
+    if permission_errors and not job.stop_flag:
+        raise RuntimeError(f"{len(permission_errors)} 个文件因访问权限不足而未能完成反推。"
+                           f"请确认图片可读、标签目录可写，再点「继续反推」。\n{permission_errors[0]}")
     return {"count": len(results), "dataset_dir": cfg["dataset_dir"], "trigger": (cfg.get("out") or {}).get("trigger") or ""}
 
 
@@ -388,8 +397,7 @@ def _run_api(job, cfg, files, handled, base):
     prompt = cfg.get("prompt") if target != "image" else ((cfg.get("vlm") or {}).get("prompt") or cu.PROMPT_PRESETS["detailed"])
     out = cfg.get("out") or {}
     frame_dirs = {}
-    if target == "video":   # 视频先在训练环境里抽 8 帧存成 jpg，按多张图发给 API
-        frame_dirs = _extract_frames(job, files, 8)
+    frame_root = None
     ext = out.get("ext") or ".txt"
     conc = max(1, min(16, int(api.get("concurrency") or 4)))
     n = len(files)
@@ -456,15 +464,18 @@ def _run_api(job, cfg, files, handled, base):
 
     refused = []
     try:
+        if target == "video":   # 视频先在训练环境里抽 8 帧存成 jpg，按多张图发给 API
+            frame_root = os.path.join(paths.RUNTIME_TMP, f"lora_frames_{uuid4().hex}")
+            os.mkdir(frame_root)
+            frame_dirs = _extract_frames(job, files, 8, frame_root)
         with ThreadPoolExecutor(conc) as ex:
             list(ex.map(one, files))
     finally:
-        for fs in frame_dirs.values():
-            for x in fs:
-                try:
-                    os.remove(x)
-                except OSError:
-                    pass
+        if frame_root and os.path.isdir(frame_root):
+            try:
+                shutil.rmtree(frame_root)
+            except OSError as exc:
+                job.write(f"[提示] 临时视频帧无法清理：{exc}")
     if job.error:
         raise RuntimeError(job.error)
     local = 0
@@ -489,14 +500,12 @@ def _run_api(job, cfg, files, handled, base):
             "dataset_dir": cfg["dataset_dir"], "trigger": (cfg.get("out") or {}).get("trigger") or ""}
 
 
-def _extract_frames(job, files, n):
+def _extract_frames(job, files, n, out):
     """在训练环境里给每个视频均匀抽 n 帧（jpg），返回 {视频: [帧文件…]}。"""
     import subprocess
-    import tempfile
     py = paths.env_python()
     if not py:
         raise RuntimeError("视频反推要先安装训练环境（用来解码视频）")
-    out = tempfile.mkdtemp(prefix="lora_frames_")
     lst = os.path.join(out, "list.json")
     with open(lst, "w", encoding="utf-8") as f:
         json.dump({"files": files, "n": n, "out": out}, f, ensure_ascii=False)
@@ -504,7 +513,8 @@ def _extract_frames(job, files, n):
     r = subprocess.run([py, os.path.join(paths.APP, "workers", "frames_worker.py"), lst], capture_output=True, text=True, encoding="utf-8",
                        errors="replace", env=settings.child_env(), **__import__("plat").popen_kwargs())
     try:
-        return json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+        with open(os.path.join(out, "result.json"), encoding="utf-8") as f:
+            return json.load(f)
     except (OSError, ValueError):
         raise RuntimeError("视频抽帧失败：" + (r.stderr or r.stdout or "")[-400:])
 

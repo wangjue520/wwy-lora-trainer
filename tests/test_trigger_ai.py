@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
 
@@ -104,7 +105,9 @@ class TriggerAiTest(unittest.TestCase):
         self.assertEqual(order, ["settings"])          # AI 设置的 API 先问，成功就不用反推页的
         self.assertIn("AI 设置", r["engine"])
 
-    def test_all_fail_falls_back_to_rules(self):
+    @patch("tagdict.load", return_value=True)
+    @patch("tagdict.info", return_value={"tangtang_(arknights)": {"category": 4}})
+    def test_all_fail_falls_back_to_rules(self, _info, _load):
         def refuse(*a):
             raise tagging.Refused("模型拒答")
         trigger_ai.ask_api = refuse

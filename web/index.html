@@ -309,13 +309,17 @@
         <div class="ed-wrap">
           <div class="ed-pane">
             <div class="ed-pane-h">标签统计<span class="right"><select id="ed-tag-sort" style="height:24px;font-size:11px"><option value="count">按数量</option><option value="alpha">按字母</option></select></span></div>
-            <div class="ed-tag-q"><input type="text" id="ed-tag-q" placeholder="找标签（中英文都行）"></div>
+            <div class="ed-tag-q">
+              <input type="text" id="ed-tag-q" placeholder="找标签（中英文都行）">
+              <button type="button" class="btn btn-sm" id="ed-tag-dict" hidden>下载中英词库</button>
+            </div>
             <div class="ed-pane-b tag-list" id="ed-tags"></div>
             <div class="ed-tag-help">点一下 = 只看有这个标签的图，再点 = 只看没有的，再点 = 取消；可以叠加多个</div>
           </div>
           <div class="ed-pane">
             <div class="ed-pane-h"><span id="ed-count">图片</span><span class="right">
               <button class="btn btn-sm" id="ed-selall" title="Ctrl+A">全选</button><button class="btn btn-sm" id="ed-selnone" title="Esc">取消选择</button>
+              <button class="btn btn-sm btn-danger" id="ed-remove-selected" title="Delete" hidden>移出所选</button>
               <select id="ed-size" style="height:24px;font-size:11px"><option value="110">小图</option><option value="140" selected>中图</option><option value="200">大图</option></select></span></div>
             <div class="ed-pane-b"><div class="thumbs" id="ed-thumbs"></div></div>
           </div>
@@ -345,7 +349,7 @@
               <div style="padding:0 10px 10px" class="ed-acwrap" id="ed-add-wrap"><input type="text" id="ed-add" autocomplete="off" placeholder="输入标签回车添加（有补全，中文也能搜），可逗号分隔多个" style="width:100%"></div>
               <div style="padding:0 10px 10px" id="ed-text-wrap" hidden><textarea id="ed-text" rows="10" style="width:100%"></textarea><div class="ed-text-zh" id="ed-text-zh" hidden></div></div>
               <div style="padding:0 10px 12px" class="row" id="ed-remove-row"><button class="btn btn-sm btn-danger" id="ed-remove" title="Delete">移出训练集</button><span class="hint" style="margin:0">移到训练集里的「_已移除」文件夹，可以找回</span></div>
-              <div class="ed-keys hint">快捷键：← → 切换图片 · Ctrl / Shift 点击多选 · Ctrl+A 全选 · Esc 取消选择 · Delete 移出训练集</div>
+              <div class="ed-keys hint">快捷键：← → 切换图片 · Ctrl / Shift 点击多选 · Ctrl+A 全选 · Esc 取消选择 · Delete 移出所选或当前图片</div>
             </div>
           </div>
         </div>
@@ -354,7 +358,7 @@
       <!-- ===== 06 训练中测试 ===== -->
       <section class="page" id="page-sample">
         <div class="card">
-          <div class="card-title">测试出图设置<span class="card-title-hint">保存在当前配置里，下一个加入队列的任务生效；训练到指定步数会暂停训练出一组图。提示词训练中也能改，改完点「用到正在训练的任务」</span></div>
+          <div class="card-title">测试出图设置<span class="card-title-hint">保存在当前配置里，下一个加入队列的任务生效；训练到指定步数会暂停训练出一组图。提示词训练中也能改，改完点「用到正在训练的任务」。Anima、MOSS、Krea 2 可在第 2 条选对照底模，到测试点自动出图</span></div>
           <div class="row" style="gap:18px;flex-wrap:wrap">
             <label class="chk-row"><input type="checkbox" id="s-enabled"><i></i><span>训练中出测试图</span></label>
             <div class="seg" id="s-mode"><button data-v="follow">跟随保存间隔</button><button data-v="custom">自定义间隔</button></div>
@@ -369,7 +373,7 @@
             <label class="chk-row" title="同一个保存位置重新训练时，上次的测试图会和这次的混在一张表里"><input type="checkbox" id="s-clear-old"><i></i><span>开训前清空上次的测试图</span></label>
           </div>
           <div class="hint" id="s-hint"></div>
-          <div style="margin-top:12px" class="prompt-head"><span>#</span><span>提示词 / 反向提示词</span><span>宽</span><span>高</span><span>步数</span><span>CFG</span><span>种子</span><span></span></div>
+          <div style="margin-top:12px" class="prompt-head"><span>#</span><span>提示词 / 反向提示词</span><span class="pnums"><span>宽</span><span>高</span><span>步数</span><span>CFG</span><span>种子</span><span></span></span></div>
           <div id="s-prompts"></div>
           <div class="action-row" style="margin-top:10px">
             <button class="btn btn-sm" id="s-add">＋ 添加一条</button>
@@ -381,7 +385,14 @@
         </div>
         <div class="card">
           <div class="card-title">测试图<span class="card-title-hint">行 = 提示词，列 = 训练步数；训练中每 5 秒自动刷新</span>
-            <span class="right"><select id="s-task" style="width:260px"></select><button class="btn btn-sm" id="s-refresh">刷新</button><button class="btn btn-sm" id="s-open" data-desk>打开文件夹</button><button class="btn btn-sm" id="s-clear">清空测试图</button></span></div>
+            <span class="right" style="flex-wrap:wrap">
+              <select id="s-task" aria-label="选择测试任务" style="width:min(260px,100%)"></select>
+              <button class="btn btn-sm btn-primary" id="s-edit-task" disabled>编辑所选任务提示词</button>
+              <button class="btn btn-sm" id="s-refresh">刷新</button>
+              <button class="btn btn-sm" id="s-open-samples" data-desk disabled>打开本地测试图文件夹</button>
+              <button class="btn btn-sm" id="s-open-lora" data-desk disabled>打开 LoRA 文件夹</button>
+              <button class="btn btn-sm" id="s-clear">清空测试图</button>
+            </span></div>
           <div class="sgrid" id="s-grid"></div>
         </div>
       </section>

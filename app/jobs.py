@@ -11,6 +11,7 @@ import time
 import traceback
 import uuid
 
+import paths
 import plat
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -36,11 +37,20 @@ class Job:
         self.user_stopped = False # 用户点的「停止」（stop_flag 也可能是程序自己发现没法继续设的，比如 API Key 不对）
         self.proc = None
         self.on_done = None
+        self.log_path = os.path.join(paths.DATA, f"deployment-{self.id}.log") if paths.STANDALONE and kind == "env" else ""
 
     def write(self, line):
         line = str(line).rstrip("\r\n")
         if line:
-            self.log.append(time.strftime("%H:%M:%S ") + line)
+            entry = time.strftime("%H:%M:%S ") + line
+            self.log.append(entry)
+            if self.log_path:
+                from diag_ai import redact
+                try:
+                    with open(self.log_path, "a", encoding="utf-8") as f:
+                        f.write(redact(entry) + "\n")
+                except OSError:
+                    self.log_path = ""
 
     def set_progress(self, v, text=""):
         self.progress = v
@@ -88,6 +98,8 @@ class Job:
              "started": self.started, "finished": self.finished}
         if log_lines:
             d["log"] = list(self.log)[-log_lines:]
+        if self.log_path:
+            d["log_path"] = self.log_path
         return d
 
 

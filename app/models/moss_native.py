@@ -67,7 +67,7 @@ class MossNative(Moss):
 
     def accept(self, slot, item):
         """专用引擎只吃未量化的 bf16 / fp16 单文件；int8 ConvRot / int4 / GGUF 都不认。"""
-        if re.search(r"int[48]|convrot|fp8|nvfp4|gguf|w4a8|gptq|nf4|q[2-8]_[0-9k]", item["name"].lower()):
+        if item.get("quant") or re.search(r"int[48]|convrot|fp8|nvfp4|gguf|w4a8|gptq|nf4|q[2-8]_[0-9k]", item["name"].lower()):
             return False
         if slot.key == "vae" and item["kind"] in slot.kinds:
             return _official_vae(item.get("path") or "")

@@ -199,7 +199,8 @@ def history(d):
     out = []
     for x in reversed(_backups(d)):
         try:
-            snap = json.load(open(os.path.join(_bk_dir(d), x), encoding="utf-8"))
+            with open(os.path.join(_bk_dir(d), x), encoding="utf-8") as fh:
+                snap = json.load(fh)
         except Exception:
             continue
         out.append({"id": x, "label": snap.get("label") or "", "time": snap.get("time") or 0, "count": len(snap.get("files") or {})})
@@ -219,7 +220,8 @@ def undo(d, ext=".txt", bid=None, dry=False):
     snaps = []
     for x in chain:
         try:
-            snaps.append((x, json.load(open(os.path.join(_bk_dir(d), x), encoding="utf-8"))))
+            with open(os.path.join(_bk_dir(d), x), encoding="utf-8") as fh:
+                snaps.append((x, json.load(fh)))
         except Exception:
             snaps.append((x, {"files": {}}))
     if dry:
@@ -447,7 +449,8 @@ def convert_encoding(d, files, encoding, ext=".txt"):
             continue
         p = cu.caption_path(f, ext)
         try:
-            raw = open(p, "rb").read()
+            with open(p, "rb") as fh:
+                raw = fh.read()
             if raw.startswith(b"\xef\xbb\xbf"):
                 raw = raw[3:]
             text = raw.decode(encoding)

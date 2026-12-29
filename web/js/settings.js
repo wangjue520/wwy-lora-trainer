@@ -159,7 +159,8 @@
         $('#st-job-prog').classList.toggle('indet', j.status === 'running' && j.progress == null);
         $('#st-job-stop').disabled = j.status !== 'running';
         const box = $('#st-job-log'); const atEnd = box.scrollTop + box.clientHeight > box.scrollHeight - 30;
-        box.innerHTML = (j.log || []).map(l => `<div class="${/出错|失败|ERROR|Error/.test(l) ? 'l-err' : /^\S+ \$ /.test(l) ? 'l-cmd' : /完成|通过|Successfully/.test(l) ? 'l-ok' : ''}">${esc(l)}</div>`).join('');
+        box.innerHTML = (j.log_path ? `<div>本地日志文件 · ${esc(j.log_path)}</div>` : '')
+          + (j.log || []).map(l => `<div class="${/出错|失败|ERROR|Error/.test(l) ? 'l-err' : /^\S+ \$ /.test(l) ? 'l-cmd' : /完成|通过|Successfully/.test(l) ? 'l-ok' : ''}">${esc(l)}</div>`).join('');
         if (atEnd) box.scrollTop = box.scrollHeight;
         if (j.status !== 'running') {
           clearInterval(jobTimer);

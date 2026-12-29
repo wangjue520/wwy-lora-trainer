@@ -39,11 +39,15 @@ NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _git():
+    # 有可用的系统 Git 时优先用它，避免本机便携 Git 的 DLL 初始化问题。
+    system_git = shutil.which("git")
+    if system_git:
+        return system_git
     if os.name == "nt":
         g = os.path.join(paths.ROOT, "git", "cmd", "git.exe")   # 整合包自带的 git
         if os.path.isfile(g):
             return g
-    return shutil.which("git")
+    return None
 
 
 def status():
@@ -80,6 +84,9 @@ def _env():
     e = settings.child_env()
     e["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
     e["PIP_NO_INPUT"] = "1"
+    # 本机启动器共享 wheel 缓存存在权限问题，部署时禁用 pip 磁盘缓存。
+    # 已经安装的依赖仍然正常复用，不会因此重装 PyTorch。
+    e["PIP_NO_CACHE_DIR"] = "1"
     return e
 
 
@@ -365,6 +372,11 @@ def install_torch(job, force=False):
         d = _torch_ok(job)
         if d:
             return d
+        if os.name == "nt" and paths.STANDALONE:
+            from comfy_reuse import copy_torch
+            d = copy_torch(job, torch_specs, _torch_ok)
+            if d:
+                return d
     last = None
     v = settings.load().get("torch_variant") or "cu128"
     job.write("测试 PyTorch 下载源…")
@@ -424,6 +436,9 @@ def _create_venv(job, base):
         else:
             job.write("这个 Python 不能建 venv（缺 ensurepip / python3-venv），换一个再试")
     shutil.rmtree(paths.ENV, ignore_errors=True)
+    if os.name == "nt":
+        raise RuntimeError("创建独立训练环境失败。请查看上方 venv / ensurepip 的原始报错，并检查训练器目录写入权限、"
+                           "剩余空间和发行包是否完整。")
     raise RuntimeError("创建虚拟环境失败：系统 Python 缺 venv / ensurepip。"
                        "Ubuntu / Debian 装一下 python3-venv（apt install -y python3-venv），"
                        "或用 PYTHON=/root/miniconda3/bin/python ./install.sh 指定一个带 venv 的 Python。")

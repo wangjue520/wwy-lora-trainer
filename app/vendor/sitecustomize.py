@@ -590,6 +590,10 @@ if os.environ.get("LORA_TRAINER"):
 
         def _sample_image_inference(accelerator, args, dit, text_encoder, vae, tokenize_strategy, text_encoding_strategy,
                                     save_dir, prompt_dict, epoch, steps, sample_prompts_te_outputs, prompt_replacement, *a, **kw):
+            if os.environ.get("LORA_SAMPLE_COMPARISON"):
+                from comparison_preview import try_sample
+                if try_sample(accelerator, args, prompt_dict, epoch, steps, save_dir):
+                    return
             if text_encoder is None and sample_prompts_te_outputs is not None:
                 try:
                     _encode_missing(kind, accelerator, args, tokenize_strategy, text_encoding_strategy, sample_prompts_te_outputs,
@@ -622,6 +626,14 @@ if os.environ.get("LORA_TRAINER"):
     def _patch_musubi(module):
         C = module.NetworkTrainer
         orig = C.sample_images
+        infer = C.sample_image_inference
+
+        def sample_image_inference(self, accelerator, args, transformer, dit_dtype, vae, save_dir, sample_parameter, epoch, steps):
+            if os.environ.get("LORA_SAMPLE_COMPARISON"):
+                from comparison_preview import try_sample
+                if try_sample(accelerator, args, sample_parameter, epoch, steps, save_dir):
+                    return
+            return infer(self, accelerator, args, transformer, dit_dtype, vae, save_dir, sample_parameter, epoch, steps)
 
         def sample_images(self, accelerator, args, epoch, steps, sample_resources, transformer, sample_parameters, dit_dtype):
             if sample_parameters is not None and args.sample_prompts and module.should_sample_images(args, steps, epoch):
@@ -631,11 +643,26 @@ if os.environ.get("LORA_TRAINER"):
                     print(f"[lora] 新测试提示词编码失败，这次还用原来的提示词：{e}", flush=True)
             return orig(self, accelerator, args, epoch, steps, sample_resources, transformer, sample_parameters, dit_dtype)
         C.sample_images = sample_images
+        C.sample_image_inference = sample_image_inference
+
+    def _patch_musubi_lora_metadata(module):
+        trigger = os.environ["LORA_WWY_TRIGGER_PHRASE"]
+        save_weights = module.LoRANetwork.save_weights
+
+        def save_with_trigger(self, file, dtype, metadata):
+            if metadata and str(file).lower().endswith(".safetensors"):
+                metadata = dict(metadata)
+                metadata.setdefault("modelspec.trigger_phrase", trigger)
+            return save_weights(self, file, dtype, metadata)
+
+        module.LoRANetwork.save_weights = save_with_trigger
 
     class _SamplePromptFinder:
         patches = {"library.moss_image_train_utils": lambda m: _patch_sd_sample(m, "moss"),
                    "library.anima_train_utils": lambda m: _patch_sd_sample(m, "anima"),
                    "musubi_tuner.training.trainer_base": _patch_musubi}
+        if os.environ.get("LORA_WWY_TRIGGER_PHRASE"):
+            patches["musubi_tuner.networks.lora"] = _patch_musubi_lora_metadata
 
         def find_spec(self, name, path, target=None):
             fn = self.patches.pop(name, None)

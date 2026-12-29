@@ -10,6 +10,7 @@
 import os
 import re
 import shutil
+import tempfile
 
 import gpu
 import models
@@ -155,7 +156,7 @@ def check_control(p):
     return out
 
 
-def preflight(task):
+def preflight(task, model_result=None):
     spec = models.get(task.get("model_type"))
     issues = []
     if not paths.env_python():
@@ -178,7 +179,26 @@ def preflight(task):
     issues += ds_issues
     if spec.control:
         issues += check_control(p)
+    model_issues, _ = model_result if model_result is not None else model_checks(task, spec)
+    issues += model_issues
+    # 测试提示词要和训练集的标法对上。
+    issues += _resource_checks(task, p)
+    return issues
+
+
+def model_checks(task, spec):
+    import model_compat
+
+    issues, conversions = [], {}
     m = task.get("models") or {}
+    sample = task.get("sample") or {}
+    prompts = [p for p in sample.get("prompts") or [] if (p.get("prompt") or "").strip()]
+    native_turbo = (spec.id == "krea2" and sample.get("enabled") and prompts
+                    and not any(p.get("sample_dit") for p in prompts)
+                    and (sample.get("use_turbo") or any(p.get("model") == "turbo" for p in prompts[1:]))
+                    and int((task.get("params") or {}).get("blocks_to_swap") or 0) == 0)
+    if native_turbo:
+        native_turbo = spec.resolve_quant(task.get("params") or {}, m.get("dit"), gpu.info()) != "convrot"
     for s in spec.slots:
         path = m.get(s.key)
         if not path:
@@ -193,7 +213,35 @@ def preflight(task):
         if not err and path.lower().endswith((".safetensors", ".sft")):
             import safetensors_meta as stm
             info = stm.classify(path)
-            if not spec.accept(s, dict(info, name=os.path.basename(path), path=path)):
+            if spec.id == "moss" and s.key in ("dit", "te") and info.get("qtype") != "fp8":
+                quant_error = stm.unsupported_convrot_format(path)
+                if quant_error:
+                    _, fmt = quant_error
+                    issues.append({"level": "error", "code": "unsupported_comfy_quant",
+                                   "title": f"{s.label}的量化格式不支持训练",
+                                   "reason": f"{os.path.basename(path)} 使用 {fmt}。请换成 BF16 / FP16 或 ConvRot INT8 文件。"
+                                             "关闭训练器的 INT8 开关也无法改变已量化文件的格式。",
+                                   "fixes": [fix("download_model", f"下载 {d['label']}（{d['size_gb']} GB）",
+                                                 "下载官方兼容文件并替换这个任务中的对应模型。",
+                                                 slot=s.key, **d) for d in s.downloads[:1]]})
+                    continue
+            status = spec.selection_status(s, dict(info, name=os.path.basename(path), path=path))
+            action, detail, size = model_compat.assess(spec, s, dict(info, name=os.path.basename(path), path=path), path,
+                                                       engine_preview=s.key == "turbo" and native_turbo)
+            if action == "convert":
+                conversions[s.key] = (path, size)
+                issues.append({"level": "warn", "code": "convert_fp8", "title": f"{s.label}：准备 FP8 权重",
+                               "reason": detail, "fixes": []})
+            elif action == "error":
+                issues.append({"level": "error", "code": "unsupported_quant", "title": f"{s.label}的量化格式不支持训练",
+                               "reason": detail, "fixes": [fix("download_model", f"下载 {d['label']}",
+                                                                "下载可用的官方权重并替换这个任务的对应槽位。",
+                                                                slot=s.key, **d) for d in s.downloads[:1]]})
+            elif status in ("experimental", "manual"):
+                issues.append({"level": "warn", "code": "experimental_model", "title": f"{s.label}：自定义模型",
+                               "reason": f"{os.path.basename(path)} 的精度、版本或结构未经当前引擎验证；已解除选择限制，但可能在加载或训练时失败。",
+                               "fixes": [fix("ignore", "继续训练", "使用自己选择的文件，由引擎进行实际加载。")]})
+            elif status == "blocked":
                 issues.append({"level": "error", "code": "wrong_model", "title": f"{s.label}选错了文件",
                                "reason": f"{os.path.basename(path)} 识别为「{info['kind']}」{'（量化版）' if info.get('quant') else ''}，"
                                          f"不是可以用来训练的{s.label}。请到「模型设置」重新选择。",
@@ -207,7 +255,11 @@ def preflight(task):
                            "fixes": [fix("download_model", f"重新下载 {d['label']}（{d['size_gb']} GB）",
                                          "下载到训练器的 models/base 目录，原文件不会被删除。", slot=s.key, **d)
                                      for d in s.downloads[:2]]})
-    # 测试提示词要和训练集的标法对上：全标时只写触发词出不来人物特征，测试图看起来会像没练好
+    return issues, conversions
+
+
+def _resource_checks(task, p):
+    issues = []
     smp = task.get("sample") or {}
     if smp.get("enabled") and p.get("dataset_dir"):
         import triggers
@@ -256,6 +308,9 @@ def preflight(task):
     out = task.get("output_dir") or settings.load()["output_dir"]
     try:
         os.makedirs(out, exist_ok=True)
+        with tempfile.TemporaryFile(dir=out) as fh:
+            fh.write(b"ok")
+            fh.flush()
         free = shutil.disk_usage(out).free / 1e9
         if free < 2:
             issues.append({"level": "error", "code": "disk_full", "title": "保存位置所在硬盘空间不足",
@@ -290,6 +345,9 @@ RULES = [
      "内存（RAM）不足", "电脑内存不够加载模型或数据。", "ram"),
     ("broken_model", r"SafetensorError|Error while deserializing header|MetadataIncompleteBuffer|incomplete metadata|HeaderTooLarge|invalid load key",
      "模型文件损坏", "模型文件没下载完整或已经损坏。", "broken_model"),
+    ("unsupported_comfy_quant", r"Unsupported comfy_quant format[^\r\n]*Only ConvRot INT8",
+     "模型量化格式不支持训练", "这个文件已使用当前 sd-scripts 无法读取的 ComfyUI 量化格式。"
+     "请在模型设置中把报错的组件换成 BF16 / FP16 或 ConvRot INT8 文件。关闭 INT8 开关也无法改变文件的格式。", None),
     ("wrong_model", r"Missing key\(s\) in state_dict|Unexpected key\(s\) in state_dict|size mismatch for",
      "模型和所选底模类型不匹配", "选的文件不是这个底模的对应组件（例如把别的模型当成了主模型 / 文本编码器）。", "wrong_model"),
     ("bad_image", r"UnidentifiedImageError|cannot identify image file|image file is truncated|broken data stream|Truncated File Read",
@@ -324,6 +382,8 @@ RULES = [
      "硬盘空间不足", "保存位置或缓存所在的硬盘满了。", None),
     ("file_lock", r"WinError 32|being used by another process|另一个程序正在使用此文件",
      "文件被占用", "有其他程序正在使用训练要写入的文件。", None),
+    ("permission", r"PermissionError:|(?:OSError|IOError):\s*\[(?:WinError 5|Errno 13)\]",
+     "没有文件或目录访问权限", "Windows 或系统权限拒绝了文件操作。请检查原始报错中的路径，以及当前用户对该路径的读写权限。", None),
     ("not_found", r"FileNotFoundError|No such file or directory|系统找不到指定的",
      "找不到文件", "模型、训练集或配置里的某个路径不存在。", None),
     ("network", r"ConnectionError|ReadTimeout|ConnectTimeout|Max retries exceeded|SSLError|getaddrinfo failed|LocalEntryNotFoundError",

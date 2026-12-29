@@ -24,17 +24,25 @@ def read_header(path):
             if n <= 2 or n > 200 * 1024 * 1024 or n + 8 > size:
                 return None, "文件头损坏（不是有效的 safetensors 文件）"
             h = json.loads(f.read(n).decode("utf-8"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeError):
         return None, "文件头损坏（JSON 解析失败）"
     except OSError as e:
         return None, f"无法读取文件：{e}"
     # 数据区长度和文件大小对不上 = 下载没下完 / 被截断
+    if not isinstance(h, dict) or not isinstance(h.get("__metadata__", {}), dict):
+        return None, "文件头损坏（张量表或元数据格式不正确）"
     end = 0
     for k, v in h.items():
         if k == "__metadata__":
             continue
         try:
-            end = max(end, int(v["data_offsets"][1]))
+            lo, hi = v["data_offsets"]
+            if type(lo) is not int or type(hi) is not int or not 0 <= lo <= hi:
+                raise ValueError
+            if not isinstance(v["dtype"], str) or not isinstance(v["shape"], list) or any(
+                    type(d) is not int or d < 0 for d in v["shape"]):
+                raise ValueError
+            end = max(end, hi)
         except Exception:
             return None, "文件头损坏（张量信息不完整）"
     if 8 + n + end > size:
@@ -47,6 +55,32 @@ def _strip(k):
         if k.startswith(p):
             return k[len(p):]
     return k
+
+
+def unsupported_convrot_format(path):
+    """读取小型 comfy_quant 张量，检查 sd-scripts 的 ConvRot 加载器能否处理其格式。"""
+    header, error = read_header(path)
+    if error:
+        return None
+    entries = [(k, v) for k, v in header.items() if k.endswith(".comfy_quant")]
+    if not entries:
+        return None
+    with open(path, "rb") as f:
+        start = 8 + struct.unpack("<Q", f.read(8))[0]
+        for key, tensor in entries:
+            lo, hi = tensor["data_offsets"]
+            if tensor.get("dtype") != "U8" or tensor.get("shape") != [hi - lo] or not 0 < hi - lo <= 4096:
+                return key, "无效的量化描述"
+            f.seek(start + lo)
+            try:
+                spec = json.loads(f.read(hi - lo))
+            except (ValueError, UnicodeError):
+                return key, "无效的量化描述"
+            if not isinstance(spec, dict):
+                return key, "无效的量化描述"
+            if spec.get("format") != "int8_tensorwise" or not spec.get("convrot"):
+                return key, str(spec.get("format") or "未知格式")
+    return None
 
 
 def dit_blocks(keys):
