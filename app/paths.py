@@ -1,13 +1,24 @@
 # -*- coding: utf-8 -*-
 """训练器用到的所有目录。代码在 app/，其余目录都相对项目根目录。"""
+import json
+import hashlib
 import os
 import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INSTANCE_ID = hashlib.sha256(os.path.normcase(os.path.realpath(ROOT)).encode("utf-8")).hexdigest()[:20]
+try:
+    with open(os.path.join(ROOT, "release.json"), encoding="utf-8") as _release:
+        _profile = json.load(_release)
+    STANDALONE = _profile.get("profile") == "standalone"
+    LOCAL_RELEASE = bool(_profile.get("includes_workspace_changes"))
+except (OSError, ValueError, AttributeError):
+    STANDALONE = LOCAL_RELEASE = False
 APP = os.path.join(ROOT, "app")
 WEB = os.path.join(ROOT, "web")
 DATA = os.path.join(ROOT, "data")            # 设置、队列、缓存
+RUNTIME_TMP = os.path.join(DATA, "runtime_tmp")
 TASKS = os.path.join(DATA, "tasks")          # 每个任务一个目录：生成的配置、日志
 BACKUPS = os.path.join(DATA, "caption_backups")
 ENGINES = os.path.join(ROOT, "engines")      # sd-scripts / musubi-tuner
@@ -20,7 +31,7 @@ VENDOR = os.path.join(APP, "vendor")         # 训练器自带的额外优化器
 SD_SCRIPTS = os.path.join(ENGINES, "sd-scripts")
 MUSUBI = os.path.join(ENGINES, "musubi-tuner")
 
-for _d in (DATA, TASKS, BACKUPS, ENGINES, TAGGER_MODELS, DOWNLOADS, OUTPUT):
+for _d in (RUNTIME_TMP, TASKS, BACKUPS, ENGINES, TAGGER_MODELS, DOWNLOADS, OUTPUT):
     os.makedirs(_d, exist_ok=True)
 
 

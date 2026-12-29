@@ -63,9 +63,12 @@ class Moss(Anima):
                          "size_gb": 1.19}]),
     ]
     turbo_sample_defaults = {"steps": 8, "cfg": 1}
-    # 官方用户指南：质量词 best quality, highres；推荐的负面 tag；出图 50 步、CFG 3.0（测试图用 40 步，28 步细节不够）
-    sample_defaults = {"prompt": "best quality, highres, An anime illustration of a girl with long hair standing on a city street at dusk, "
-                                 "looking at the viewer, soft warm light, detailed background.",
+    # 测试提示词先写角色内容，训练集有触发词时留给触发词占首位。
+    sample_defaults = {"prompt": "Anime illustration of a single character in a waist-up three-quarter view. "
+                                 "The character looks toward the viewer with expressive eyes and a natural expression. "
+                                 "Keep the face, hairstyle silhouette and distinctive outfit details clearly visible. "
+                                 "They stand outside a quiet street-side café at dusk, lit by warm window light, with softly blurred storefronts behind them. "
+                                 "Clean linework, soft cel shading and a clear separation between the character and the background.",
                        "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact",
                        "width": 1024, "height": 1024, "steps": 40, "cfg": 3.0, "seed": 42}
     variant_groups = [
@@ -77,6 +80,8 @@ class Moss(Anima):
     def accept(self, slot, item):
         """int8 ConvRot 能直接练；int4 / W4A8 GPTQ / GGUF 这些只能推理，训练引擎不认。"""
         n = item["name"].lower()
+        if slot.key in ("dit", "te") and item.get("qtype") == "fp8":
+            return False
         if re.search(r"int4|w4a8|gptq|nf4|\.gguf$|q[2-8]_[0-9k]", n):
             return False
         return item["kind"] in slot.kinds

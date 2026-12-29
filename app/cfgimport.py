@@ -1532,7 +1532,7 @@ def _find_model(R, src, spec, slot):
     except Exception:  # noqa: BLE001
         return None
     for it in items:
-        if os.path.basename(it["path"]).lower() == base and spec.accept(slot, it):
+        if os.path.basename(it["path"]).lower() == base and spec.selection_status(slot, it) != "blocked":
             return it["path"]
     return None
 

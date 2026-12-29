@@ -51,7 +51,9 @@ def update_self(job):
             rel = n[len(top):]
             if not rel or rel.endswith("/"):
                 continue
-            if not rel.startswith(("app/", "web/", "scripts/")) and rel not in (
+            if paths.STANDALONE and rel == "启动LoRA训练器.bat":
+                continue
+            if not rel.startswith(("app/", "web/", "scripts/", "moss_trainer/")) and rel not in (
                     "启动LoRA训练器.bat", "version.json", "commit.txt", "README.md",
                     "run.sh", "install.sh", "start.sh", "stop.sh", "README-Linux.md"):
                 continue

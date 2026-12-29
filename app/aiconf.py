@@ -12,6 +12,7 @@ import os
 import threading
 import time
 
+import paths
 import settings
 
 FIELDS = ("diag_llm_provider", "diag_llm_api_key", "diag_llm_base_url", "diag_llm_model", "diag_llm_format")
@@ -32,6 +33,8 @@ _lock = threading.Lock()
 
 
 def shared_path():
+    if paths.STANDALONE:
+        return os.path.join(paths.DATA, "ai_api.json")
     if os.environ.get("WWY_AI_API_FILE"):   # 测试用
         return os.environ["WWY_AI_API_FILE"]
     if os.name == "nt":
@@ -81,6 +84,8 @@ def write_shared(values, by="lora_trainer"):
 
 def launcher_config():
     """最近在用、且有诊断设置的 WWY 启动器配置：(values, 修改时间, 路径)；没有返回 None。"""
+    if paths.STANDALONE:
+        return None
     try:
         import scanner
         roots = scanner._launchers_by_recent()

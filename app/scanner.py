@@ -4,6 +4,7 @@
 结果缓存在 data/installs.json（安装位置）和 data/model_cache.json（每个文件的分类，按大小+修改时间失效）。"""
 import json
 import os
+from pathlib import Path
 import re
 import string
 import threading
@@ -181,6 +182,13 @@ def _extra_installs():
     ld = launcher_from_env()
     if ld:
         check(ld, "launcher")
+    for path in os.environ.get("WWY_COMFYUI_DIR", "").split(os.pathsep):
+        check(path.strip().strip('"'))
+    if paths.STANDALONE and os.name == "nt":
+        for drive in _drives():
+            for parent in (drive, os.path.join(drive, "comfyui"), os.path.join(drive, "AI")):
+                for child in ("ComfyUI", os.path.join("ComfyUI_windows_portable", "ComfyUI")):
+                    check(os.path.join(parent, child))
     parent = os.path.dirname(os.path.abspath(paths.ROOT))
     dirs_to_peek = [parent] if parent and os.path.isdir(parent) else []
     for d in settings.load().get("extra_search_dirs") or []:
@@ -277,27 +285,49 @@ def _comfy_extra_dirs(root):
     p = os.path.join(root, "extra_model_paths.yaml")
     if not os.path.isfile(p):
         return res
-    base = root
-    for line in open(p, "r", encoding="utf-8", errors="ignore"):
-        s = line.split("#", 1)[0].rstrip()
-        m = re.match(r"\s+base_path:\s*(.+)$", s)
-        if m:
-            base = m.group(1).strip().strip("'\"")
-            continue
-        m = re.match(r"\s+(checkpoints|diffusion_models|unet|text_encoders|clip|vae):\s*(.*)$", s)
-        if m:
-            for v in re.split(r"[|\n]", m.group(2)):
-                v = v.strip().strip("'\"")
-                if v:
-                    q = v if os.path.isabs(v) else os.path.join(base, v)
-                    if os.path.isdir(q):
-                        res.append(q)
+    base, block, values = root, None, []
+    keys = {"checkpoints", "diffusion_models", "unet", "text_encoders", "clip", "vae"}
+
+    def add_section():
+        for value in values:
+            folder = os.path.abspath(os.path.join(base, value))
+            if os.path.isdir(folder):
+                res.append(folder)
+
+    try:
+        with open(p, encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                s = line.split(" #", 1)[0].rstrip()
+                if not s.strip() or s.lstrip().startswith("#"):
+                    continue
+                indent = len(s) - len(s.lstrip())
+                if block is not None and indent > block:
+                    values.append(s.strip().strip("'\""))
+                    continue
+                block = None
+                name, sep, raw = s.strip().partition(":")
+                if not sep:
+                    continue
+                value = raw.strip().strip("'\"")
+                if indent == 0:
+                    add_section()
+                    base, values = root, []
+                elif name == "base_path" and value:
+                    base = os.path.join(root, os.path.expandvars(os.path.expanduser(value)))
+                elif name in keys:
+                    if value.startswith(("|", ">")):
+                        block = indent
+                    elif value:
+                        values.append(value)
+        add_section()
+    except OSError:
+        return res
     return res
 
 
 def model_dirs():
     """所有要列文件的目录 [(dir, source_label)]。"""
-    items = _read_json(INSTALLS_FILE, {}).get("items", [])
+    items = known_installs()
     res = []
     for it in items:
         r, t = it["path"], it["type"]
@@ -432,6 +462,19 @@ def known_installs():
     return out
 
 
+def comfy_runtimes():
+    for item in known_installs():
+        if item["type"] != "comfyui":
+            continue
+        root = Path(item["path"])
+        for py in (root / "python" / "python.exe",
+                   root.parent / "python_embeded" / "python.exe", root.parent / "python_embedded" / "python.exe",
+                   root / ".venv" / "Scripts" / "python.exe", root / ".venv" / "bin" / "python",
+                   root / "venv" / "Scripts" / "python.exe", root / "venv" / "bin" / "python"):
+            if py.is_file():
+                yield str(root), str(py)
+
+
 def launcher_wd14_models():
     """WWY 启动器「WD14 反推」已经下载好的模型：{目录名（= HF 仓库名，如 wd-eva02-large-tagger-v3）: 目录}。
 
@@ -490,7 +533,7 @@ def launcher_vlm_models():
 
 def launcher_wd14_root():
     """新下载的 WD 模型存到最近在用的启动器的 wd_tagger_models（两边共用）；没有启动器时返回 None。"""
-    roots = _launchers_by_recent()
+    roots = [] if paths.STANDALONE else _launchers_by_recent()
     return os.path.join(roots[0], "wd_tagger_models") if roots else None
 
 

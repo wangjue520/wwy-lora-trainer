@@ -4,6 +4,7 @@
 运行：python -m unittest discover -s tests"""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -19,6 +20,7 @@ import settings  # noqa: E402
 class AiConfSync(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
         self.shared = os.path.join(self.tmp, "WWY", "ai_api.json")
         self.store = dict(settings.DEFAULTS)
         self.launcher = None   # (values, mtime) 或 None

@@ -12,7 +12,7 @@ DRAFT_FILE = os.path.join(paths.DATA, "draft.json")
 PRESETS_FILE = os.path.join(paths.DATA, "presets.json")
 
 DEFAULTS = {
-    "port": 28100,
+    "port": 28110 if paths.STANDALONE else 28100,
     "host": os.environ.get("LORA_TRAINER_HOST") or "127.0.0.1",   # 云主机 / 容器上用 0.0.0.0
     "open_browser": os.name == "nt",          # 服务器上没有浏览器，别去调它
     "network": "auto",             # auto / cn / global
@@ -20,13 +20,14 @@ DEFAULTS = {
     "proxy_url": "",               # 自定义代理（VPN 没开「系统代理」模式时填，例如 http://127.0.0.1:7890）
     "theme": "light",              # light / dark
     "torch_variant": "cu128",      # cu126 / cu128 / cu130
+    "torch_variant_explicit": False,
     "gpu_id": "0",
     "gpu_ids": [],                 # 多卡训练：选中的显卡编号；空 = 只用 gpu_id 一张
     "output_dir": paths.OUTPUT,    # LoRA 默认保存位置
     "extra_search_dirs": [],       # 额外的模型搜索目录
     "hf_token": "",
     "github_proxy": "https://ghfast.top/",
-    "update_repo": "https://github.com/wangjue520/wwy-lora-trainer",   # 训练器自身的 git 仓库地址（一键更新用）
+    "update_repo": "" if paths.LOCAL_RELEASE else "https://github.com/wangjue520/wwy-lora-trainer",
     "shutdown_after_queue": False,  # 队列全部完成后关机
     "auto_check_before_train": True,
     "sync_dataset_dir": True,  # 训练集文件夹同步：爬图保存位置 / 反推 / 标签编辑 / 高级参数改一处全跟着变  # 开训前体检（训练集 / 模型 / 显存）
@@ -82,6 +83,8 @@ def save(patch):
         d = dict(DEFAULTS)
         d.update(_read(SETTINGS_FILE, {}))
         d.update(patch or {})
+        if paths.STANDALONE and patch and "torch_variant" in patch:
+            d["torch_variant_explicit"] = True
         _write(SETTINGS_FILE, d)
         _cache = d
         return dict(d)
@@ -180,7 +183,15 @@ def child_env(extra=None, net=False):
     env["PYTHONUNBUFFERED"] = "1"
     env["HF_ENDPOINT"] = hf_endpoint()
     env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    # Krea 2 等引擎会通过 transformers 下载分词器。默认用训练器可写的缓存，沿用用户显式指定的路径。
+    hf_home = env.get("HF_HOME") or os.path.join(paths.DATA, "huggingface")
+    env.setdefault("HF_HUB_CACHE", env.get("HUGGINGFACE_HUB_CACHE") or os.path.join(hf_home, "hub"))
     s = load()
+    if paths.STANDALONE:
+        for key in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "PIP_TARGET", "PIP_PREFIX", "PYTHONUSERBASE"):
+            env.pop(key, None)
+        env.update(HF_HOME=os.path.join(paths.DATA, "huggingface"), PIP_REQUIRE_VIRTUALENV="1")
+        env["HF_HUB_CACHE"] = os.path.join(env["HF_HOME"], "hub")
     if s.get("hf_token"):
         env["HF_TOKEN"] = s["hf_token"]
     # 界面上的显卡编号来自 nvidia-smi（按 PCI 总线排），CUDA 默认却按「最快的排第一」编号，两张卡（笔记本独显 + 显卡坞、
@@ -193,6 +204,31 @@ def child_env(extra=None, net=False):
     env.pop("PYTHONHOME", None)
     env["LORA_TRAINER"] = "1"   # 训练器启动的子进程：app/vendor/sitecustomize.py 里的显存保护补丁只在这种进程里生效
     env["PYTHONPATH"] = paths.VENDOR   # 让引擎能按「lora_optim.Automagic」加载训练器自带的优化器
+    if os.name == "nt":
+        env.update(TEMP=paths.RUNTIME_TMP, TMP=paths.RUNTIME_TMP, TMPDIR=paths.RUNTIME_TMP)
+    # 本机单独验证过的 Windows 工具目录：避免 FFmpeg/编译器从问题路径启动，
+    # 也避免 Triton 编译缓存落在含中文用户名的临时目录。
+    if os.name == "nt":
+        runtime = os.path.join(os.path.dirname(paths.ROOT), "tools", "lora-runtime")
+        if paths.STANDALONE and not os.path.isdir(runtime):
+            import scanner
+            runtime = next((d for item in scanner.known_installs() if item["type"] == "comfyui"
+                            for d in [os.path.join(os.path.dirname(item["path"]), "tools", "lora-runtime")]
+                            if os.path.isdir(d)), runtime)
+        # Triton 会在缓存里创建子目录。放在训练器的数据目录，编译结果也可供下一次训练复用。
+        env.setdefault("TRITON_CACHE_DIR", os.path.join(paths.DATA, "triton_cache"))
+        ffmpeg = os.path.join(runtime, "ffmpeg.exe")
+        cc = os.path.join(runtime, "tcc", "tcc.exe")
+        cuda = os.path.join(runtime, "cuda")
+        ptxas = os.path.join(cuda, "bin", "ptxas.exe")
+        if os.path.isfile(ffmpeg):
+            env.setdefault("IMAGEIO_FFMPEG_EXE", ffmpeg)
+        if os.path.isfile(cc) and os.path.isfile(ptxas):
+            env.setdefault("CC", cc)
+            env.setdefault("CUDA_PATH", cuda)
+            env.setdefault("CUDA_HOME", cuda)
+            env.setdefault("TRITON_PTXAS_PATH", ptxas)
+            env.setdefault("TRITON_PTXAS.EXE_PATH", ptxas)
     if s.get("test_vram_limit_gb"):   # 测试用：在大显存卡上模拟小显存卡（界面上没有入口）
         env["LORA_VRAM_LIMIT_GB"] = str(s["test_vram_limit_gb"])
     if net:

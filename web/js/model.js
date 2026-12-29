@@ -118,7 +118,8 @@
           const r = await api('models.check', { model_type: spec.id, slot: s.key, path: curp }).catch(() => ({ ok: false, message: '' }));
           if (!r.ok) { App.toast(`${s.label}：之前选的 ${App.base(curp)} 不能用（${r.message}），已自动更换`, 'warn', null, null, 8000); c.models[s.key] = ''; changed = true; }
         }
-        if (!c.models[s.key] && cands.length && (s.required || cands[0].score > 0)) { c.models[s.key] = cands[0].path; changed = true; }
+        const recommended = cands.find(x => !x.experimental);
+        if (!c.models[s.key] && recommended && (s.required || recommended.score > 0)) { c.models[s.key] = recommended.path; changed = true; }
       }
       if (App.draft.model_type !== spec.id) return;
       if (changed) App.saveDraft(true);
@@ -131,10 +132,11 @@
         const cands = (listing && listing.slots[s.key]) || [];
         const curPath = c.models[s.key] || '';
         const inList = cands.some(x => x.path === curPath);
-        const best = cands[0];
+        const best = cands.find(x => !x.experimental);
         const opt = x => {
           const tags = [];
           if (x === best) tags.push('★推荐');
+          if (x.experimental) tags.push('自定义 · 未验证');
           if (x.quant) tags.push(x.qtype ? x.qtype + ' 量化' : '量化');
           return `<option value="${esc(x.path)}" ${x.path === curPath ? 'selected' : ''}>${esc(x.name)} · ${App.fmtSize(x.size)}${tags.length ? ' · ' + tags.join(' · ') : ''} · ${esc(x.source.split(' · ')[0])}</option>`;
         };
@@ -156,6 +158,7 @@
           const it = cands.find(x => x.path === p);
           ph.textContent = p ? p + (it ? `（${it.source}）` : '') : '';
           if (it && NOTE[it.variant]) ph.textContent += '\n' + NOTE[it.variant];
+          if (it && it.experimental) ph.textContent += '\n已开放选择；实际能否训练/出图取决于引擎。';
           if (it && it.vpred && it.variant !== 'vpred') ph.textContent += '\n这是 v-pred 模型，训练时会自动开启 v-parameterization 和 zero terminal SNR。';
           ph.style.whiteSpace = 'pre-line';
           state.innerHTML = p ? (it ? `<span class="badge ok">✓ 已识别 · ${esc(KIND_LABEL[it.kind] || it.kind)}</span>` : '<span class="badge warn">自选文件</span>')
@@ -171,7 +174,8 @@
           if (!f) return;
           const r = await api('models.check', { model_type: spec.id, slot: s.key, path: f });
           if (!r.ok) { App.toast(r.message, 'bad', null, null, 8000); return; }
-          c.models[s.key] = f; App.saveDraft(true); P.renderSlots(); App.toast('已选择：' + App.base(f), 'ok');
+          c.models[s.key] = f; App.saveDraft(true); P.renderSlots();
+          App.toast(r.warning || ('已选择：' + App.base(f)), r.warning ? 'warn' : 'ok', null, null, 8000);
         };
         // 一键下载官方文件
         const dl = box.querySelector('[data-dl]');

@@ -215,5 +215,53 @@ class Routes(unittest.TestCase):
             self.assertEqual(len(server._fs_list({"path": d, "exts": [".TXT"]})["files"]), 1)
 
 
+class WD14Cache(unittest.TestCase):
+    repo = "SmilingWolf/wd-eva02-large-tagger-v3"
+    name = "wd-eva02-large-tagger-v3"
+    files = ["model.onnx", "selected_tags.csv"]
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.shared = os.path.join(self.tmp, "launcher", self.name)
+        self.models = os.path.join(self.tmp, "taggers")
+        self.own = os.path.join(self.models, self.repo.replace("/", "__"))
+        self.job = mock.Mock(stop_flag=False)
+
+    def put_model(self, directory):
+        os.makedirs(directory)
+        for f in self.files:
+            with open(os.path.join(directory, f), "wb") as stream:
+                stream.write(b"test")
+
+    def test_permission_error_falls_back_and_reuses_verified_local_model(self):
+        def download(job, repo, directory, files):
+            if directory == self.shared:
+                raise PermissionError(13, "拒绝访问", directory)
+            self.put_model(directory)
+            with open(os.path.join(directory, downloader.MARK), "w", encoding="utf-8") as stream:
+                json.dump({"v": downloader.MARK_VERSION}, stream)
+            return directory
+
+        with mock.patch.object(downloader, "download_repo", side_effect=download) as fetch:
+            for _ in range(2):
+                self.assertEqual(downloader.fetch_wd14(self.job, self.repo, self.models,
+                                                      launcher_dir=os.path.dirname(self.shared)), self.own)
+        self.assertEqual(fetch.call_args_list, [mock.call(self.job, self.repo, d, self.files)
+                                                for d in (self.shared, self.own)])
+
+    def test_reuses_complete_launcher_model_without_downloading(self):
+        self.put_model(self.shared)
+        with mock.patch.object(downloader, "download_repo") as fetch:
+            self.assertEqual(downloader.fetch_wd14(self.job, self.repo, self.models, {self.name: self.shared}), self.shared)
+            fetch.assert_not_called()
+
+    def test_network_failure_does_not_change_download_directory(self):
+        with mock.patch.object(downloader, "download_repo", side_effect=RuntimeError("断网")) as fetch:
+            with self.assertRaisesRegex(RuntimeError, "断网"):
+                downloader.fetch_wd14(self.job, self.repo, self.models, launcher_dir=os.path.dirname(self.shared))
+            fetch.assert_called_once_with(self.job, self.repo, self.shared, self.files)
+
+
 if __name__ == "__main__":
     unittest.main()

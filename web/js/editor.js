@@ -205,9 +205,11 @@
       $('#ed-lint').onclick = () => P.lint();
       $('#ed-selall').onclick = () => { S.vis.forEach(i => S.sel.add(i)); P.selChanged(); };
       $('#ed-selnone').onclick = () => { S.sel.clear(); P.selChanged(); };
+      $('#ed-remove-selected').onclick = () => P.removeImages([...S.sel]);
       $('#ed-size').onchange = e => { $('#ed-thumbs').style.gridTemplateColumns = `repeat(auto-fill, minmax(${e.target.value}px, 1fr))`; };
       $('#ed-tag-sort').onchange = () => P.renderTags();
       $('#ed-tag-q').oninput = e => { S.tagQ = e.target.value.trim(); clearTimeout(S.tqTimer); S.tqTimer = setTimeout(P.renderTags, 150); };
+      $('#ed-tag-dict').onclick = () => P.dictDownload();
 
       // 批量栏
       $$('#ed-batch [data-op]').forEach(b => b.onclick = () => P.batchBar(b.dataset.op));
@@ -254,7 +256,7 @@
       $('#ed-zh-one').onclick = () => { const it = S.items[S.cur]; if (it) P.translate([it.caption]); };
       $('#ed-zh-all').onclick = () => P.translate(S.items.filter(it => pp(it).text).map(it => it.caption));
       $('#ed-zh-hint').onclick = e => { if (e.target.closest('[data-dl]')) P.dictDownload(); };
-      $('#ed-remove').onclick = () => P.removeCur();
+      $('#ed-remove').onclick = () => P.removeImages([S.cur]);
       $('#ed-text').oninput = () => {
         const it = S.items[S.cur]; if (!it || it.enc === 'bad') return;
         it.caption = $('#ed-text').value; P.queueSave(it); P.renderTextZh();
@@ -277,7 +279,7 @@
         if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); P.step(e.key === 'ArrowLeft' ? -1 : 1); return; }
         if (typing || e.altKey) return;
         if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); P.step(e.key === 'ArrowLeft' ? -1 : 1); }
-        else if (e.key === 'Delete' && S.sel.size < 2) { e.preventDefault(); P.removeCur(); }   // 多选时当前图没显示出来，不删
+        else if (e.key === 'Delete') { e.preventDefault(); P.removeImages(S.sel.size ? [...S.sel] : [S.cur]); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); S.vis.forEach(i => S.sel.add(i)); P.selChanged(); }
         else if (e.key === 'Escape' && S.sel.size) { S.sel.clear(); P.selChanged(); }
       });
@@ -301,7 +303,10 @@
       if (want && want !== S.dir) P.open(want);
       else if (!want) $('#ed-thumbs').innerHTML = '<div class="hint" style="padding:10px">选择一个训练集文件夹开始编辑；反推完点「去编辑这组标签」会自动打开。</div>';
       else if (S.stale) P.open(want, true);      // 在别的页往这套里传过文件：重新读，不拿旧内容去盖
-      else { P.renderTags(); P.renderDetail(); }
+      else {
+        P.renderTags(); P.renderDetail();
+        if (S.stats.some(s => !(s.k in ZH))) P.zhRefresh();
+      }
     },
     hide() { P.flush(); },
 
@@ -374,16 +379,17 @@
     },
     renderTags() {
       const el = $('#ed-tags'), q = S.tagQ, nq = norm(q);
+      $('#ed-tag-dict').hidden = !S.dictMissing || !S.stats.length;
       let arr = S.stats;
       if (q) arr = arr.filter(s => s.k.includes(nq) || zhOf(s.raw).includes(q));
       arr = [...arr].sort($('#ed-tag-sort').value === 'alpha' ? (a, b) => a.k.localeCompare(b.k) : (a, b) => b.n - a.n || a.k.localeCompare(b.k));
-      const cond = new Map(S.conds.map(c => [c.k, c.neg ? 'neg' : 'pos'])), pinned = new Set(pins().map(norm)), zhOn = tr().on;
+      const cond = new Map(S.conds.map(c => [c.k, c.neg ? 'neg' : 'pos'])), pinned = new Set(pins().map(norm));
       const LIM = 1500;
       el.innerHTML = arr.slice(0, LIM).map(s => {
         const z = ZH[s.k], st = cond.get(s.k) || '';
         const tip = s.raw + (z && z.zh ? ' · ' + z.zh : '') + (z && CAT_NAME[z.cat] ? ' · ' + CAT_NAME[z.cat] : '') + (s.forms > 1 ? ` · 有 ${s.forms} 种写法（标签体检可以统一）` : '');
         return `<div class="${st}" data-k="${esc(s.k)}" title="${esc(tip)}"><i class="cdot ${z ? 'c-' + (CAT[z.cat] || 'gen') : ''}"></i>`
-          + `<span class="tn">${st === 'pos' ? '<b class="cmark">有</b>' : st === 'neg' ? '<b class="cmark">没有</b>' : ''}${esc(s.raw)}${s.forms > 1 ? '<em class="var">*</em>' : ''}${zhOn && z && z.zh ? `<span class="zh">${esc(z.zh)}</span>` : ''}</span>`
+          + `<span class="tn"><span class="tag-original">${st === 'pos' ? '<b class="cmark">有</b>' : st === 'neg' ? '<b class="cmark">没有</b>' : ''}<span class="tag-name">${esc(s.raw)}${s.forms > 1 ? '<em class="var">*</em>' : ''}</span></span>${z && z.zh ? `<span class="tag-translation">${esc(z.zh)}</span>` : ''}</span>`
           + `<span class="ta"><button class="icon-btn" data-a="pin" title="${pinned.has(s.k) ? '移出常用标签' : '加到常用标签（右边一点就能加上 / 去掉）'}">${pinned.has(s.k) ? '★' : '☆'}</button>`
           + `<button class="icon-btn" data-a="ren" title="整体改名（全部图片）">✎</button><button class="icon-btn" data-a="del" title="从当前范围删除（可撤销）">✕</button></span><span class="tc">${s.n}</span></div>`;
       }).join('');
@@ -409,7 +415,8 @@
     // 字典中文 + 分类：不管开没开「显示中文」都查（分类颜色要用）；查不到的记下来，字典没下载时不记（下载完还要再查）
     async zhRefresh() {
       if (!S.zhBusy) {
-        const need = S.stats.filter(s => !(s.k in ZH)).map(s => s.raw);
+        const stats = S.stats;
+        const need = stats.filter(s => !(s.k in ZH)).map(s => s.raw);
         if (need.length) {
           S.zhBusy = true;
           try {
@@ -422,13 +429,15 @@
             }
           } catch (e) { /* 后台暂时没响应：下次再查，不当成「字典里没有」 */ }
           S.zhBusy = false;
+          if (stats !== S.stats) return P.zhRefresh();   // 查词时切换训练集，接着查新列表
         }
       }
+      P.renderTags();
       if (tr().on) {
         const caps = [...new Set(S.items.filter(it => pp(it).text).map(it => (it.caption || '').trim()).filter(c => !(c in TR)))];
         if (caps.length) Object.assign(TR, await api('translate.get', { texts: caps }).catch(() => ({})));
       }
-      P.renderTags(); P.redrawDetail(); P.zhHint();
+      P.redrawDetail(); P.zhHint();
     },
     zhHint() {
       const el = $('#ed-zh-hint'), it = S.items[S.cur];
@@ -569,6 +578,9 @@
       if (S.els) S.els.forEach((t, i) => { t.classList.toggle('sel', S.sel.has(i)); t.classList.toggle('cur', one && i === S.cur); });
       const vis = S.vis, noCap = S.items.filter(i => !(i.caption || '').trim()).length, bad = S.items.filter(i => i.enc === 'bad').length;
       $('#ed-count').textContent = `图片 ${vis.length}${vis.length !== S.items.length ? ' / ' + S.items.length : ''}${noCap ? ` · ${noCap} 张无标签` : ''}${bad ? ` · ${bad} 张编码不对` : ''}`;
+      const remove = $('#ed-remove-selected');
+      remove.hidden = !S.sel.size;
+      remove.textContent = `移出所选（${S.sel.size}）`;
       $('#ed-scope').textContent = '作用于：' + P.scope().label;
       P.hitPreview();
     },
@@ -944,15 +956,27 @@
       P.run('replace', { old: t, new: v.trim() }, { scope: P.allScope() });
     },
     deleteTag(t) { P.run('remove', { tags: t }); },
-    async removeCur() {
-      const k = S.cur, it = S.items[k]; if (!it) return;
-      if (!(await App.confirm('移出训练集', `把 ${esc(it.rel)} 和它的标签移到训练集里的「_已移除」文件夹？训练时不会再用到它。`, '移出', true))) return;
-      await P.flush();
-      try { await api('editor.remove', { dir: S.dir, path: it.path, ext: ext() }); } catch (e) { App.toast('移出失败：' + e.message, 'bad'); return; }
-      S.items.splice(k, 1);
-      S.sel = new Set([...S.sel].filter(i => i !== k).map(i => (i > k ? i - 1 : i)));   // 后面的序号都往前挪了一位
-      if (S.cur >= S.items.length) S.cur = S.items.length - 1;
-      P.recount(); P.renderThumbs(true); P.renderDetail();
+    async removeImages(indices) {
+      const items = indices.map(i => S.items[i]).filter(Boolean);
+      if (!items.length || S.removing) return;
+      const dir = S.dir, extension = ext();
+      const target = items.length === 1 ? esc(items[0].rel) : `选中的 ${items.length} 张图片`;
+      S.removing = true;
+      try {
+        if (!(await App.confirm('移出训练集', `把 ${target} 和对应的标签移到「_已移除」文件夹？可以从该文件夹找回。`, '移出', true))) return;
+        await P.flush();
+        let moved = 0;
+        const failures = [];
+        for (const it of items) {
+          try { await api('editor.remove', { dir, path: it.path, ext: extension }); moved++; }
+          catch (e) { failures.push(`${it.rel}：${e.message}`); }
+        }
+        if (S.dir === dir) await P.open(dir, true, true);
+        if (failures.length) App.toast(`已移出 ${moved} 张，${failures.length} 张失败。${failures[0]}`, 'bad');
+        else App.toast(`已移出 ${moved} 张图片`, 'ok');
+      } finally {
+        S.removing = false;
+      }
     },
 
     // ---------------- 撤销 ----------------

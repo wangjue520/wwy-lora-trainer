@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """LoRA 训练器入口：python app/main.py [--port 28100] [--host 127.0.0.1] [--no-browser]"""
 import argparse
+import json
 import os
 import signal
 import socket
@@ -8,6 +9,7 @@ import sys
 import threading
 import time
 import urllib.request
+import urllib.error
 import webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,10 +32,19 @@ def _port_free(host, port):
 
 
 def _is_us(host, port):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/index.html", timeout=2) as r:
-            return b"LoRA" in r.read(4000)
-    except Exception:
+        with opener.open(f"http://{host}:{port}/trainer-health", timeout=2) as r:
+            return json.load(r).get("instance") == paths.INSTANCE_ID
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and not paths.STANDALONE:
+            try:
+                with opener.open(f"http://{host}:{port}/index.html", timeout=2) as r:
+                    return b"LoRA" in r.read(4000)
+            except OSError:
+                pass
+        return False
+    except (OSError, ValueError, AttributeError):
         return False
 
 
@@ -77,6 +88,8 @@ def main():
                 port, url = p, f"http://127.0.0.1:{p}/"
                 shown = f"http://{host}:{p}/" if host not in ("0.0.0.0", "::") else f"http://<本机IP>:{p}/"
                 break
+        else:
+            ap.error(f"端口 {port} 到 {port + 49} 都已占用。请指定其他端口后重试。")
 
     try:   # 整合包搬过位置：先把训练环境里的旧路径改过来，再做别的
         import envsetup

@@ -54,9 +54,14 @@
 
   App.triggerDialog = async function (dir, opt = {}) {
     if (!dir) { App.toast('先选择训练集', 'bad'); return; }
-    let st = { mode: (App.draft.tag || {}).trigger_mode || 'freq', typical: opt.typical || null, main: '', sel: { features: new Set(), outfit: new Set() },
+    let saved;
+    try { saved = await api('trigger.get', { dir }); }
+    catch (e) { App.toast(e.message, 'bad'); return; }
+    const groups = ['features', 'outfit'];
+    const st = { mode: opt.typical ? 'typical' : saved?.mode || (App.draft.tag || {}).trigger_mode || 'freq',
+      typical: opt.typical || saved?.typical || null, main: saved?.main || '', sel: { features: new Set(), outfit: new Set() },
       prune: lastPrune() ? Object.assign({}, lastPrune()) : null };
-    let r = null;
+    let r = null, loadId = 0, ready = false;
     const body = h(`<div class="trig">
       <div class="trig-ai"><button class="btn btn-sm btn-primary" data-ai>✦ AI 自动整理</button>
         <span class="hint" data-ai-msg style="margin:0">让大模型看整个训练集的标签，判断主触发词、角色特征、服装和标法，结果填到下面，确认后再点「应用」<br><span data-ai-api class="muted"></span></span></div>
@@ -106,26 +111,55 @@
       $b('[data-cands]').innerHTML = r.main_candidates.map(c => `<a data-c="${esc(c.tag)}">${esc(c.tag)}${c.zh ? ' ' + esc(c.zh) : ''} · ${c.count}</a>`).join('');
       App.$$('[data-c]', body).forEach(a => a.onclick = () => { st.main = a.dataset.c; render(); });
       $b('[data-typ]').src = r.typical ? '/thumb?path=' + encodeURIComponent(r.typical) + '&size=256' : '';
-      for (const g of ['features', 'outfit']) {
+      for (const g of groups) {
         const box = $b(`[data-g=${g}]`); box.innerHTML = '';
         const all = r[g].concat(r['more_' + g]);
         if (!all.length) box.innerHTML = '<span class="muted">没有找到</span>';
         all.forEach(x => {
-          const c = h(`<span class="chip trig-chip ${st.sel[g].has(x.tag) ? 'on' : ''}" title="${esc(x.zh || '')}"><span>${esc(x.tag)}</span><em>${x.pct}%</em></span>`);
-          c.onclick = () => { st.sel[g].has(x.tag) ? st.sel[g].delete(x.tag) : st.sel[g].add(x.tag); render(); };
+          const selected = st.sel[g].has(x.tag);
+          const zh = x.zh && x.zh !== x.tag ? `<span class="trig-zh" lang="zh-CN">${esc(x.zh)}</span>` : '';
+          const frequency = x.pct == null ? '上次已选' : `${x.pct}%`;
+          const c = h(`<button type="button" class="chip trig-chip ${selected ? 'on' : ''}" aria-pressed="${selected}">
+            <span class="trig-label"><span>${esc(x.tag)}</span>${zh}</span><em>${frequency}</em>
+          </button>`);
+          c.onclick = () => {
+            const tags = st.sel[g];
+            if (tags.has(x.tag)) tags.delete(x.tag); else tags.add(x.tag);
+            c.classList.toggle('on', tags.has(x.tag));
+            c.setAttribute('aria-pressed', String(tags.has(x.tag)));
+            renderTm();
+          };
           box.append(c);
         });
       }
       renderTm();
     };
-    const load = async () => {
-      try { r = await api('trigger.analyze', { dir, ext: ext(), mode: st.mode, typical: st.typical, main: st.main || null, hints: hints(dir) }); }
-      catch (e) { App.toast(e.message, 'bad'); return; }
+    const load = async (restore = null) => {
+      const id = ++loadId;
+      ready = false;
+      let result;
+      try { result = await api('trigger.analyze', { dir, ext: ext(), mode: st.mode, typical: st.typical, main: st.main || null, hints: hints(dir) }); }
+      catch (e) { if (id === loadId) App.toast(e.message, 'bad'); return; }
+      if (restore) {
+        // 删标后词可能已不在统计里，仍保留上次选中项，并按保存时的顺序恢复。
+        const rows = Object.fromEntries(groups.map(g => [g, new Map(result[g].concat(result['more_' + g]).map(item => [item.tag, item]))]));
+        const missing = groups.flatMap(g => (restore[g] || []).filter(tag => !rows[g].has(tag)));
+        const translations = missing.length ? (await api('dict.zh', { tags: missing }).catch(() => null))?.items : null;
+        for (const g of groups) {
+          const picked = new Set(restore[g] || []);
+          result[g] = [...picked].map(tag => rows[g].get(tag) || { tag, zh: translations?.[tag]?.zh });
+          result['more_' + g] = [...rows[g].values()].filter(item => !picked.has(item.tag));
+        }
+      }
+      if (id !== loadId || !body.isConnected) return;
+      r = result;
       st.main = st.main || r.main; st.typical = r.typical;
-      if (!st.prune && (r.prune.features || r.prune.outfit)) st.prune = Object.assign({}, r.prune);   // 这个训练集上次是删标
-      const style = r.kind === 'style' && !opt.typical && st.mode === 'freq';
+      if (restore) st.prune = r.prune.features || r.prune.outfit ? { ...r.prune } : null;
+      const style = !restore && r.kind === 'style' && !opt.typical && st.mode === 'freq';
       st.sel = { features: new Set(style ? [] : r.features.map(x => x.tag)), outfit: new Set(style ? [] : r.outfit.map(x => x.tag)) };
-      $b('[data-kind]').textContent = r.kind === 'style' ? '看起来是画风训练集（没有统一的角色），默认只用主触发词；需要的话可以点下面的标签加上' : '看起来是人物训练集';
+      $b('[data-kind]').textContent = restore ? '已恢复这个训练集上次应用的设置' :
+        r.kind === 'style' ? '看起来是画风训练集（没有统一的角色），默认只用主触发词；需要的话可以点下面的标签加上' : '看起来是人物训练集';
+      ready = true;
       render();
     };
     // 用的是「训练器设置 → AI 设置」的 API（和报错诊断共用）：窗口里写明是哪个，没填 Key 给入口
@@ -189,6 +223,7 @@
     App.modal({ title: '触发词 · ' + App.base(dir), body, wide: true, buttons: [
       { label: '取消' },
       { label: '应用到全部标签', cls: 'btn-primary', fn: async () => {
+        if (!ready) { App.toast('请等标签分析完成后再应用', 'bad'); return false; }
         if (!st.main) { App.toast('请填写主触发词', 'bad'); return false; }
         const { f, o } = prompt();
         try {
@@ -203,6 +238,6 @@
       } },
     ] });
     render();
-    load();
+    load(saved);
   };
 })();

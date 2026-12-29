@@ -197,8 +197,8 @@ def analyze(d, ext=".txt", mode="freq", typical=None, main=None, hints=None, fea
     return {
         "dir": d, "images": n, "mode": mode, "main": main, "main_candidates": cand_main,
         "features": [row(t) for t in feats], "outfit": [row(t) for t in outfit], "typical": typ,
-        # 备选：没选上但也比较常见的，界面上可以勾选加进去
-        "more_features": [row(t) for t in group("feature", 0.15) if t not in feats][:20],
+        # 角色特征只要出现过就列为可选项，默认勾选仍由当前分析模式决定。
+        "more_features": [row(t) for t in group("feature", 0) if t not in feats],
         "more_outfit": [row(t) for t in group("outfit", 0.1) if t not in outfit][:24],
         "prune": norm_prune(old.get("prune")), "kind": "character" if is_char else "style",
     }

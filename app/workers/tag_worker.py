@@ -108,6 +108,7 @@ def fetch(repo, models_dir, patterns=None, local=None):
 # ---------------- WD14 ----------------
 class WD14:
     def __init__(self, cfg, models_dir):
+        import downloader
         import numpy as np  # noqa: F401
         try:
             import torch  # noqa: F401  先导入 torch，让 onnxruntime 用上它自带的 CUDA / cuDNN
@@ -120,23 +121,10 @@ class WD14:
             except Exception:
                 pass
         repo = cu.WD14_MODELS.get(cfg.get("model"), {}).get("repo") or cfg.get("model")
-        ln = cu.launcher_wd14_name(repo)   # 启动器里的目录名（PixAI 是 pixai-tagger-v0.9，和仓库名不同）
-        name = ln or repo.split("/")[-1]
-        local = (cfg.get("launcher_models") or {}).get(name)
-        if local and os.path.isfile(os.path.join(local, "model.onnx")):
-            log(f"使用 WWY 启动器已下载的模型：{local}")
-            emit(stage="load", text=f"使用 WWY 启动器里的 {name}")
-            d = local
-        elif cfg.get("launcher_dir") and ln:
-            # 启动器也认识的模型：下载到启动器的 wd_tagger_models，两边共用一份
-            d = os.path.join(cfg["launcher_dir"], ln)
-            log(f"下载 {repo} 到 WWY 启动器的模型目录：{d}")
-            emit(stage="download", text=f"下载 {name}（存到 WWY 启动器，两边共用）")
-            fetch(repo, models_dir, ["model.onnx", "selected_tags.csv"], local=d)
-            import shutil
-            shutil.rmtree(os.path.join(d, ".cache"), ignore_errors=True)   # 不在启动器目录里留下载缓存
-        else:
-            d = fetch(repo, models_dir, ["model.onnx", "selected_tags.csv"])
+        name = repo.split("/")[-1]
+        emit(stage="download", text=f"下载 / 检查模型 {repo}")
+        d = downloader.fetch_wd14(_DlJob(name), repo, models_dir, cfg.get("launcher_models"), cfg.get("launcher_dir"))
+        emit(stage="load", text=f"加载 {name}")
         provs = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
         self.sess = ort.InferenceSession(os.path.join(d, "model.onnx"), providers=provs)
         log("WD14 使用：" + ", ".join(self.sess.get_providers()))
@@ -448,7 +436,7 @@ def main():
 
     def fail(f, e):
         log(f"[失败] {f}：{e}")
-        report(f, error=str(e))
+        report(f, error=str(e), permission_denied=isinstance(e, PermissionError))
 
     def run(items):
         """生成一批。显存不够就把以后每批的张数减半、这批拆开重来；一批里有张图出错就一张张单跑，找出是哪张。"""
@@ -596,7 +584,7 @@ def main_media(cfg, target):
             report(f, caption=final)
         except Exception as e:  # noqa: BLE001
             log(f"[失败] {f}：{e}")
-            report(f, error=str(e))
+            report(f, error=str(e), permission_denied=isinstance(e, PermissionError))
     emit(stage="done", done=st["done"], n=n)
 
 

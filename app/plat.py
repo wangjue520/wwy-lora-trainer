@@ -139,7 +139,20 @@ def open_path(path):
     """在文件管理器里打开（Windows 资源管理器 / Linux xdg-open）。"""
     try:
         if IS_WIN:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)], creationflags=NO_WINDOW)
+            p = os.path.normpath(path)
+            if os.path.isdir(p):
+                # 直接打开文件夹本身；explorer /select, 对带空格 / 括号的目录常常什么都没弹出来
+                try:
+                    os.startfile(p)
+                except OSError:
+                    explorer = subprocess.Popen([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe"), p])
+                    try:
+                        return explorer.wait(timeout=1) == 0
+                    except subprocess.TimeoutExpired:
+                        return True
+            else:
+                # 文件：打开所在文件夹并选中它。explorer 自己解析命令行，必须拼成一整条字符串（/select, 和路径之间不能有空格）
+                subprocess.Popen(f'explorer /select,"{p}"')
         else:
             subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)

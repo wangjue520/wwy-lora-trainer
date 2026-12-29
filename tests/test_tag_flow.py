@@ -21,6 +21,7 @@ except ImportError:
     Image = None
 
 import captionutil as cu  # noqa: E402
+import tagging  # noqa: E402
 import tag_worker as tw   # noqa: E402
 
 
@@ -82,6 +83,32 @@ class TagFlow(unittest.TestCase):
         events, caps = self.run_mode("wd14", broken=True)
         self.assertEqual(events[-1]["done"], 2)
         self.assertTrue(caps[0] and caps[2] and not caps[1])
+
+    def test_permission_error_leaves_image_available_for_resume(self):
+        with tempfile.TemporaryDirectory() as d:
+            ok, denied = [os.path.join(d, name) for name in ("ok.png", "denied.png")]
+            cfg = {"dataset_dir": d, "mode": "wd14", "out": {"ext": ".txt"}}
+            job = mock.Mock(id="permission-check", stop_flag=False, status="failed")
+
+            def run_cmd(cmd, *, cwd, env, parse):
+                outcomes = [{"file": ok, "caption": "solo"},
+                            {"file": denied, "error": "无权写入 denied.txt", "permission_denied": True}]
+                for i, outcome in enumerate(outcomes, 1):
+                    parse("@@" + json.dumps(dict(outcome, i=i, n=2)))
+                return 0
+
+            job.run_cmd.side_effect = run_cmd
+            handled = set()
+            with mock.patch.object(tagging.paths, "DATA", d), \
+                    mock.patch.object(tagging.paths, "env_python", return_value="python"), \
+                    mock.patch.object(tagging, "RESUME", os.path.join(d, "resume.json")), \
+                    mock.patch.object(tagging, "_prefetch"):
+                with self.assertRaisesRegex(RuntimeError, "1 个文件.*权限"):
+                    tagging._run_local(job, cfg, [ok, denied], handled, 0)
+                tagging._save_resume(job, cfg, [ok, denied], handled, 0)
+                resume = tagging.resume_info(full=True)
+                self.assertEqual(resume["files"], [denied])
+                self.assertEqual(resume["base"], 1)
 
 
 if __name__ == "__main__":

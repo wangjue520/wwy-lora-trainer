@@ -10,6 +10,7 @@ import json
 import os
 import time
 
+import captionutil as cu
 import fast_download as fdl
 import netpick
 import paths
@@ -141,6 +142,34 @@ def weights_complete(d):
         return any(f.endswith(".safetensors") for f in os.listdir(d))
     except (OSError, ValueError, AttributeError):
         return False
+
+
+def fetch_wd14(job, repo, models_dir, launcher_models=None, launcher_dir=None):
+    """复用完整的 WD14 模型；启动器目录拒绝写入时改用训练器缓存。"""
+    files = ["model.onnx", "selected_tags.csv"]
+    name = cu.launcher_wd14_name(repo)
+    shared = (launcher_models or {}).get(name)
+    if shared and all(os.path.isfile(os.path.join(shared, f)) for f in files):
+        job.write(f"使用 WWY 启动器已下载的模型：{shared}")
+        return shared
+
+    own = os.path.join(models_dir, repo.replace("/", "__"))
+    if is_verified(own) and all(os.path.isfile(os.path.join(own, f)) for f in files):
+        job.write(f"使用训练器已下载的模型：{own}")
+        return own
+
+    if launcher_dir and name:
+        shared = os.path.join(launcher_dir, name)
+        try:
+            if is_verified(shared) and all(os.path.isfile(os.path.join(shared, f)) for f in files):
+                return shared
+            job.write(f"下载 {repo} 到 WWY 启动器的模型目录：{shared}")
+            return download_repo(job, repo, shared, files)
+        except PermissionError as e:
+            if job.stop_flag:
+                raise
+            job.write(f"⚠ WWY 启动器模型目录拒绝写入（{e}），改用训练器的模型目录：{own}")
+    return download_repo(job, repo, own, files)
 
 
 def download_repo(job, repo, local_dir, patterns=None):
