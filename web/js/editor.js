@@ -609,8 +609,7 @@
         P.renderZh(); return;
       }
       $('#ed-remove-row').hidden = false;
-      P.showMedia(it, img);
-      img.onclick = () => App.lightbox(S.vis.map(i => ({ file: S.items[i].path, cap: S.items[i].caption })), Math.max(0, S.vis.indexOf(S.cur)));
+      P.showMedia(it, img).onclick = () => App.lightbox(S.vis.map(i => ({ file: S.items[i].path, cap: S.items[i].caption })), Math.max(0, S.vis.indexOf(S.cur)));
       $('#ed-cur-name').textContent = it.rel;
       if (!saving.has(it.path)) $('#ed-saved').textContent = '';
       const bad = it.enc === 'bad';
@@ -716,7 +715,7 @@
       const src = fileUrl(it.path), isVid = it.kind === 'video', ctl = it.controls || [];
       img.hidden = isVid; vid.hidden = !isVid; pair.hidden = !ctl.length;
       if (isVid) { if (vid.dataset.src !== src) { vid.dataset.src = src; vid.src = src; } }
-      else { if (vid.pause) vid.pause(); if (img.dataset.src !== src) { img.dataset.src = src; img.src = src; } }   // 只改标签时不重新加载大图
+      else { if (vid.pause) vid.pause(); if (img.dataset.src !== src) { img = App.swapImage(img, it.path, ver()); img.dataset.src = src; } }   // 只改标签时不重新加载大图
       if (ctl.length) {
         const sig = ctl.join('|');
         if (pair.dataset.sig !== sig) {
@@ -725,6 +724,7 @@
           $$('img', pair).forEach(x => x.onclick = () => App.lightbox(ctl.map(c => ({ file: c, cap: '原图' })).concat([{ file: it.path, cap: it.caption }]), +x.dataset.k));
         }
       }
+      return img;
     },
     // 「句子」视图：自然语言描述 / 视频描述 / 编辑指令按句编辑——× 删除、双击改、拖动排序
     // 放在单独的容器里，不和标签块（#ed-chips 上的事件委托）混在一起
