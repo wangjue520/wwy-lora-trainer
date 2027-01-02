@@ -345,15 +345,47 @@
         inp.onkeydown = e => { if (e.key === 'Enter') { done = true; res(inp.value); m.close(); } };
       });
     },
+    // 把 img 换成另一张图：先显示这张图自己的缩略图，原图在后台下好再换上，返回新的 <img>。
+    // 不能只改 src：新图下完之前浏览器会一直显示上一张，云端一张原图要下几十秒，看起来就是「图和标签对不上」
+    swapImage(img, path, ver = '') {
+      if (img._stop) img._stop();
+      const el = img.cloneNode(false), q = encodeURIComponent(path) + ver, ac = new AbortController();
+      let url = '', full = false, dead = false;
+      el.removeAttribute('src');
+      if (img.offsetHeight) el.style.minHeight = img.offsetHeight + 'px';   // 先占住原来的高度，下面的标签不会跳一下
+      el.classList.add('img-loading');
+      el._stop = () => { dead = true; ac.abort(); if (url) URL.revokeObjectURL(url); };
+      el.onload = () => { el.style.minHeight = ''; };
+      img.replaceWith(el);
+      const thumb = n => {
+        if (dead || full) return;
+        el.onerror = () => { if (n < 40) setTimeout(() => thumb(n + 1), Math.min(700 + n * 300, 3000)); };   // 缩略图还在生成
+        el.src = `/thumb?path=${q}${n ? '&r=' + n : ''}`;
+      };
+      const load = async n => {
+        if (dead) return;
+        try {
+          const r = await fetch('/file?path=' + q, { signal: ac.signal });
+          if (!r.ok) throw new Error(r.status);
+          const b = await r.blob();
+          if (dead) return;
+          full = true; el.onerror = null; el.src = url = URL.createObjectURL(b);
+          el.classList.remove('img-loading');
+        } catch (e) { if (!dead && n < 3) setTimeout(() => load(n + 1), 1500 * (n + 1)); }   // 一直下不来就留着缩略图
+      };
+      thumb(0);
+      if (!/\.(mp4|mov|webm|mkv|avi|m4v|flv|wmv|mpe?g)$/i.test(path)) setTimeout(() => load(0), 150);   // 快速翻图时路过的不下原图
+      return el;
+    },
     lightbox(list, i = 0) {
       const lb = h('<div class="lightbox"><img><div class="lb-cap"></div></div>');
-      const show = () => { lb.querySelector('img').src = '/file?path=' + encodeURIComponent(list[i].file); lb.querySelector('.lb-cap').textContent = list[i].cap || ''; };
+      const show = () => { App.swapImage(lb.querySelector('img'), list[i].file); lb.querySelector('.lb-cap').textContent = list[i].cap || ''; };
       const key = e => {
         if (e.key === 'Escape') close();
         if (e.key === 'ArrowRight') { i = (i + 1) % list.length; show(); }
         if (e.key === 'ArrowLeft') { i = (i - 1 + list.length) % list.length; show(); }
       };
-      const close = () => { lb.remove(); document.removeEventListener('keydown', key); };
+      const close = () => { const im = lb.querySelector('img'); if (im._stop) im._stop(); lb.remove(); document.removeEventListener('keydown', key); };
       lb.onclick = close;
       document.addEventListener('keydown', key);
       document.body.append(lb); show();

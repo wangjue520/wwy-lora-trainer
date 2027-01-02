@@ -609,6 +609,7 @@ select { padding-right: 6px; cursor: pointer; }
 /* 大图 */
 .lightbox { position: fixed; inset: 0; background: rgba(8, 8, 10, .9); z-index: 150; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; }
 .lightbox img { max-width: 92vw; max-height: 84vh; object-fit: contain; }
+.lightbox img.img-loading { height: 84vh; }   /* 原图没下好时，缩略图放大显示 */
 .lightbox .lb-cap { color: #ddd; font: 12px var(--mono); max-width: 90vw; text-align: center; }
 
 /* 作业浮窗 */
